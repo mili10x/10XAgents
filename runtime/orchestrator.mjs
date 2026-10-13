@@ -1,0 +1,258 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { randomUUID, createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { MultiSpaceUnifyEngine } from './multispace-unify.mjs';
+import { WorktreeManager, privatePath } from './worktrees.mjs';
+
+const execute = promisify(execFile);
+const now = () => new Date().toISOString();
+const hash = value => createHash('sha256').update(value).digest('hex');
+const active = new Set(['preparing','running','unknown_delivery']);
+const gitEnv = {GIT_AUTHOR_NAME:'10XAgents Private',GIT_AUTHOR_EMAIL:'private@localhost',GIT_COMMITTER_NAME:'10XAgents Private',GIT_COMMITTER_EMAIL:'private@localhost'};
+export class ActionError extends Error { constructor(message, status=400) { super(message); this.status=status; } }
+function demand(condition, message, status=400) { if (!condition) throw new ActionError(message,status); }
+function text(value, label, max=2000) { demand(typeof value==='string' && value.trim() && value.length<=max, `${label} is required (maximum ${max} characters)`); return value.trim(); }
+function atomic(file,value) { const tmp=file+'.'+randomUUID()+'.tmp'; fs.writeFileSync(tmp,JSON.stringify(value,null,2)+'\n',{flag:'wx',mode:0o600}); fs.renameSync(tmp,file); }
+function keys(value, expected) { demand(value && typeof value==='object' && !Array.isArray(value), 'Expected object'); demand(Object.keys(value).every(k=>expected.includes(k)), 'Unexpected plan field'); }
+export function allowedPath(value) {
+  const normalized=text(value,'Allowed path',240).replaceAll('\\','/').replace(/\/$/,'');
+  demand(!path.posix.isAbsolute(normalized) && !/[:*?\x00-\x1f]/.test(normalized) && !normalized.split('/').some(p=>!p||p==='.'||p==='..') && !privatePath(normalized), 'Allowed path must be an explicit relative code path');
+  return normalized;
+}
+export function validatePlan(value, roles) {
+  keys(value,['summary','tasks']); const summary=text(value.summary,'Plan summary',3000);
+  demand(Array.isArray(value.tasks) && value.tasks.length>=1 && value.tasks.length<=8,'Plan must contain 1 to 8 tasks');
+  const tasks=value.tasks.map(t=>{
+    keys(t,['id','title','description','roleId','dependsOn','allowedPaths','acceptance']);
+    demand(typeof t.id==='string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$/.test(t.id),'Invalid plan task id');
+    const role=roles.find(r=>r.id===t.roleId); demand(role?.profileId && role.id!=='cos','Task needs an assigned execution role');
+    demand(Array.isArray(t.dependsOn) && t.dependsOn.length<=7 && new Set(t.dependsOn).size===t.dependsOn.length,'Invalid dependencies');
+    demand(Array.isArray(t.allowedPaths) && t.allowedPaths.length>=1 && t.allowedPaths.length<=12,'Task needs bounded allowed paths');
+    demand(Array.isArray(t.acceptance) && t.acceptance.length>=1 && t.acceptance.length<=8,'Task needs acceptance criteria');
+    return {id:t.id,title:text(t.title,'Task title',160),description:text(t.description,'Task description',4000),roleId:t.roleId,dependsOn:t.dependsOn,allowedPaths:t.allowedPaths.map(allowedPath),acceptance:t.acceptance.map(a=>text(a,'Acceptance criterion',600))};
+  });
+  const byId=new Map(tasks.map(t=>[t.id,t])); demand(byId.size===tasks.length,'Duplicate task id');
+  const visiting=new Set(),done=new Set();
+  const visit=id=>{ demand(byId.has(id),'Unknown dependency'); demand(!visiting.has(id),'Dependency cycle'); if(done.has(id))return; visiting.add(id); byId.get(id).dependsOn.forEach(visit); visiting.delete(id); done.add(id); };
+  tasks.forEach(t=>visit(t.id)); return {summary,tasks};
+}
+
+export class Orchestrator {
+  constructor({dataRoot,storageRoot=process.env.TENX_MULTISPACE_ROOT || 'E:\\project-library-v1\\projects\\21-10X-MultiSpace',engine,worktrees,refreshInterval=2500}={}) {
+    demand(path.isAbsolute(dataRoot||''),'Absolute private data root is required');
+    this.dataRoot=path.resolve(dataRoot); this.storageRoot=storageRoot; fs.mkdirSync(this.dataRoot,{recursive:true});
+    this.lockFile=path.join(this.dataRoot,'runtime.lock'); this.acquireLock();
+    this.stateFile=path.join(this.dataRoot,'state.json');
+    this.state=fs.existsSync(this.stateFile)?JSON.parse(fs.readFileSync(this.stateFile,'utf8')):{version:1,roles:[{id:'cos',name:'CoS',description:'Read-only goal planning',profileId:null},{id:'coder',name:'Developer',description:'Implement the scoped task',profileId:null},{id:'reviewer',name:'Reviewer',description:'Independent review work',profileId:null}],projects:[],tasks:[],events:[]};
+    this.worktrees=worktrees || new WorktreeManager({root:path.join(this.dataRoot,'worktrees')});
+    this.engine=engine || new MultiSpaceUnifyEngine({stateDbPath:path.join(this.dataRoot,'dispatch.db'),storageRoot,worktrees:this.worktrees});
+    this.closed=false; this.refreshing=false; this.scheduling=false; this.pending=new Set(); this.githubCli=false;this.actionTail=Promise.resolve();
+    for(const project of this.state.projects) if(project.scheduler)project.scheduler.enabled=false;
+    for(const task of this.state.tasks)if(active.has(task.status)){ task.status='unknown_delivery'; task.error='Runtime restarted; inspect exact request receipt. No automatic resend.'; this.event(task,'recovery',task.error); }
+    this.save();
+    this.timer=refreshInterval?setInterval(()=>this.refresh().catch(()=>{}),refreshInterval):null; this.timer?.unref();
+    execute('gh',['--version'],{windowsHide:true,timeout:3000}).then(()=>this.githubCli=true).catch(()=>{});
+  }
+  acquireLock() {
+    let existing;
+    try { existing=JSON.parse(fs.readFileSync(this.lockFile,'utf8')); } catch(e) { if(e.code!=='ENOENT')throw new ActionError('Private data root has an unreadable runtime lock',409); }
+    if(existing) {
+      demand(Number.isInteger(existing.pid)&&existing.pid>0,'Invalid runtime lock; inspect it manually',409);
+      let dead=false; try { process.kill(existing.pid,0); } catch(e) { dead=e.code==='ESRCH'; }
+      demand(dead,'Another runtime owns this private data root',409); fs.unlinkSync(this.lockFile);
+    }
+    this.lockNonce=randomUUID(); fs.writeFileSync(this.lockFile,JSON.stringify({pid:process.pid,nonce:this.lockNonce,at:now()}),{flag:'wx',mode:0o600});
+  }
+  save() { atomic(this.stateFile,this.state); }
+  event(task,kind,message) { this.state.events.push({id:randomUUID(),at:now(),projectId:task?.projectId||null,taskId:task?.id||null,kind,message:String(message).slice(0,1500)}); if(this.state.events.length>1000)this.state.events.splice(0,this.state.events.length-1000); }
+  project(id) { const p=this.state.projects.find(p=>p.id===id); demand(p,'Project not found',404); return p; }
+  task(id) { const t=this.state.tasks.find(t=>t.id===id); demand(t,'Task not found or imported read-only task',404); return t; }
+  accounts() { return this.engine.listAccounts().map(a=>({id:a.profileId,name:a.name,provider:a.appKind,email:a.email,loggedIn:a.loggedIn})); }
+  account(id) { const account=this.accounts().find(a=>a.id===id); demand(account,'Account not found'); demand(account.loggedIn,'Account is not authenticated',409); return account; }
+  track(promise) { this.pending.add(promise); promise.finally(()=>this.pending.delete(promise)).catch(()=>{}); return promise; }
+  imported() {
+    const file=path.join(this.storageRoot,'unify-state.db'); if(!fs.existsSync(file))return {projects:[],tasks:[],errors:[]};
+    let db; try {
+      db=new DatabaseSync(file,{readOnly:true});
+      const rows=db.prepare('SELECT * FROM unify_tasks ORDER BY created_at DESC LIMIT 200').all();
+      const projects=new Map(); const tasks=rows.map(r=>{
+        let source=r.project_path; try { const isolation=db.prepare('SELECT isolation FROM worktree_requests WHERE task_id=?').get(r.task_id); source=JSON.parse(isolation?.isolation||'null')?.sourceRoot||source; } catch {}
+        const projectId='import-'+hash(String(source).toLowerCase()).slice(0,20);
+        if(!projects.has(projectId))projects.set(projectId,{id:projectId,name:path.basename(source)||source,path:source,goal:'',criteria:'',repo:null,plan:null,createdAt:r.created_at,updatedAt:r.updated_at,readOnly:true});
+        return {id:'import-'+r.task_id,projectId,title:r.title,prompt:r.prompt,profileId:r.profile_id,provider:r.app_kind,roleId:null,dependsOn:[],status:r.status,response:r.response_text||'',error:r.error_text,createdAt:r.created_at,updatedAt:r.updated_at,planVersion:null,attemptId:null,runId:null,threadId:r.thread_id,executionPath:r.project_path,branch:null,baseCommit:null,artifact:null,successVerified:false,review:null,readOnly:true,workspaceVerified:false};
+      }); return {projects:[...projects.values()],tasks,errors:[]};
+    } catch(e) { return {projects:[],tasks:[],errors:['Installed task ledger could not be read: '+e.message]}; } finally {db?.close();}
+  }
+  snapshot() {
+    let accounts=[],errors=[]; try {accounts=this.accounts();}catch(e){errors.push('Accounts unavailable: '+e.message);}
+    const imported=this.imported(); return {ok:true,version:'0.1.0',readAt:now(),accounts,roles:this.state.roles,projects:[...this.state.projects,...imported.projects],tasks:[...this.state.tasks,...imported.tasks],events:this.state.events.slice(-300),capabilities:{planning:true,isolatedWrite:true,manualReview:true,privateIntegration:true,cancelOwnedCodex:true,cancelAntigravity:false,githubCli:this.githubCli,githubToken:!!process.env.TENX_GITHUB_TOKEN,legacyAccountManagement:true},errors:[...errors,...imported.errors]};
+  }
+  action(input) {const result=this.actionTail.then(()=>this.performAction(input));this.actionTail=result.catch(()=>{});return result;}
+  async performAction(input) {
+    demand(input&&typeof input.action==='string','Action is required'); demand(!this.closed,'Runtime is shutting down',503);
+    switch(input.action) {
+      case 'create_project': return this.createProject(input);
+      case 'save_roles': return this.saveRoles(input.roles);
+      case 'plan': return this.plan(input);
+      case 'approve_plan': { const p=this.project(input.projectId); demand(p.plan?.status==='ready'&&p.plan.version===input.version,'Current ready plan version required',409); p.plan.approved=true; p.updatedAt=now(); this.save();return p.plan; }
+      case 'start': return this.start(input);
+      case 'refresh': await this.refresh(); return this.snapshot();
+      case 'review': return this.review(input);
+      case 'cancel': return this.cancel(input.taskId);
+      case 'git_status': return this.gitStatus(this.project(input.projectId));
+      case 'diff': { const t=this.task(input.taskId); demand(t.executionPath&&t.attemptId&&['response_ready','rejected','accepted'].includes(t.status),'Task has no completed worktree artifact',409);const artifact=await this.artifact(t);if(t.artifact?.digest!==artifact.value.digest||t.artifact?.head!==artifact.value.head){if(t.review){t.review=null;t.successVerified=false;t.status='response_ready';t.error='Accepted artifact changed; acceptance invalidated';this.event(t,'acceptance_invalidated',t.error);}t.artifact=artifact.value;this.save();}return {text:artifact.text,artifact:artifact.value,truncated:artifact.truncated}; }
+      case 'integrate': return this.integrate(input.projectId);
+      case 'github_repos': return this.githubRepos();
+      default: throw new ActionError('Unknown action');
+    }
+  }
+  createProject(input) {
+    demand(path.isAbsolute(input.path||''),'Project path must be absolute');
+    let resolved; try {resolved=fs.realpathSync(input.path);demand(fs.statSync(resolved).isDirectory(),'Project path must be a directory');}catch(e){throw new ActionError('Project directory unavailable: '+e.message);}
+    const p={id:randomUUID(),name:text(input.name,'Project name',120),path:resolved,goal:text(input.goal,'Goal',6000),criteria:text(input.criteria,'Acceptance criteria',6000),repo:null,plan:null,createdAt:now(),updatedAt:now()};
+    if(input.repo)p.repo={url:text(input.repo.url,'Repository URL',600),branch:input.repo.branch?text(input.repo.branch,'Repository branch',200):''};
+    this.state.projects.push(p);this.event({projectId:p.id},'project_created','Project created; no task dispatched');this.save();return p;
+  }
+  saveRoles(roles) {
+    demand(Array.isArray(roles)&&roles.length>=1&&roles.length<=8,'Expected 1 to 8 roles'); const accounts=this.accounts();
+    const checked=roles.map(r=>{demand(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$/.test(r.id||''),'Invalid role id');demand(r.profileId===null||accounts.some(a=>a.id===r.profileId),'Role account not found');return {id:r.id,name:text(r.name,'Role name',80),description:text(r.description,'Role description',1000),profileId:r.profileId};});
+    demand(new Set(checked.map(r=>r.id)).size===checked.length,'Duplicate role id'); demand(!this.state.tasks.some(t=>active.has(t.status)),'Roles cannot change during unresolved execution',409);this.state.roles=checked;for(const p of this.state.projects)if(p.plan?.status==='ready'){p.plan.approved=false;p.plan.status='invalidated';p.plan.error='Role assignments changed; regenerate the plan before dispatch';if(p.scheduler)p.scheduler.enabled=false;for(const task of this.state.tasks)if(task.projectId===p.id&&task.planVersion===p.plan.version&&['planned','ready'].includes(task.status)){task.status='cancelled';task.error=p.plan.error;task.updatedAt=now();}}this.save();return checked;
+  }
+  makeTask(p,overrides) { return {id:randomUUID(),projectId:p.id,title:'',prompt:'',profileId:null,provider:null,roleId:null,dependsOn:[],status:'planned',response:'',error:null,createdAt:now(),updatedAt:now(),planVersion:p.plan?.version||null,attemptId:null,runId:null,threadId:null,executionPath:null,branch:null,baseCommit:null,artifact:null,successVerified:false,review:null,workspaceVerified:false,...overrides}; }
+  plan(input) {
+    const p=this.project(input.projectId),account=this.account(input.profileId);
+    demand(account.provider==='codex','CoS planning requires an enforced read-only Codex account',409);
+    demand(!this.state.tasks.some(t=>t.projectId===p.id&&active.has(t.status)),'Project has unresolved execution',409);
+    demand(this.state.roles.some(r=>r.id!=='cos'&&r.profileId),'Assign at least one execution role first',409);
+    const version=(p.plan?.version||0)+1;
+    p.plan={version,approved:false,status:'generating',summary:'',tasks:[]}; p.scheduler=null;p.run=null;
+    const prompt=`Act as Chief of Staff. Read the actual project at the execution root without modifying files or running write commands. Produce a useful bounded implementation plan for this goal, preserving existing architecture and scope. Do not dispatch agents or accounts. Do not claim you tested functionality. Return STRICT JSON only with exactly {"summary":string,"tasks":[{"id":string,"title":string,"description":string,"roleId":string,"dependsOn":[task id],"allowedPaths":[explicit relative path],"acceptance":[string]}]}. Maximum 8 tasks. IDs must be unique; dependencies acyclic. Paths cannot include traversal, private data, wildcards or the entire root. Choose only assigned execution roles below. Every task must produce a nonempty scoped artifact. Every non-coding or reviewer task must declare and write a bounded report file in allowedPaths, such as review/report.md; a text-only reply cannot be accepted. Prefer an independent review task dependent on implementation when useful; the reviewer must use a different account from the writer.\nGoal: ${p.goal}\nAcceptance criteria: ${p.criteria}\nRoles: ${JSON.stringify(this.state.roles.filter(r=>r.id!=='cos'&&r.profileId))}`;
+    const task=this.makeTask(p,{title:'CoS goal plan',prompt,profileId:account.id,provider:account.provider,roleId:'cos',status:'running',planVersion:version,attemptId:randomUUID(),executionPath:p.path});
+    this.state.tasks.push(task);this.event(task,'plan_started','Read-only CoS request reserved');this.save();
+    this.track(this.dispatch(task,{projectPath:p.path,taskMode:'read-only'}));return task;
+  }
+  async dispatch(task,options) {
+    try { const result=await this.engine.sendTask({profileId:task.profileId,message:task.prompt,title:task.title,requestId:task.attemptId,waitForResponse:false,...options}); if(!this.closed)await this.consume(task,result); }
+    catch(e) { task.status='failed';task.error=e.message;task.updatedAt=now();if(task.roleId==='cos'){const p=this.project(task.projectId);if(p.plan?.version===task.planVersion){p.plan.status='failed';p.plan.error=e.message;}}this.event(task,'execution_failed',e.message);this.save(); }
+  }
+  async consume(task,result) {
+    if(['cancelled','accepted','rejected','response_ready','failed','blocked'].includes(task.status))return;
+    const before=JSON.stringify([task.threadId,task.response,task.error,task.workspaceVerified,task.status,task.events]);
+    task.threadId=result.threadId||task.threadId;task.response=(task.roleId==='cos'?result.finalResponse:null)||result.response||'';task.error=result.error||null;task.workspaceVerified=!!result.isolation?.workspaceVerified;
+    task.status=result.status==='blocked_before_send'?'blocked':result.status;task.events=Array.isArray(result.events)?result.events.slice(-60):(task.events||[]);const changed=before!==JSON.stringify([task.threadId,task.response,task.error,task.workspaceVerified,task.status,task.events]);if(changed)task.updatedAt=result.updatedAt||now();
+    if(task.status==='response_ready'&&task.roleId==='cos') {
+      const p=this.project(task.projectId);if(p.plan?.version!==task.planVersion||p.plan.status!=='generating')return;
+      try {
+        const value=validatePlan(JSON.parse(task.response),this.state.roles);
+        // A review role is an actual independent account, never the writer account.
+        for(const t of value.tasks)if(t.roleId==='reviewer')for(const dependency of t.dependsOn){const writer=value.tasks.find(d=>d.id===dependency);demand(this.state.roles.find(r=>r.id===writer.roleId)?.profileId!==this.state.roles.find(r=>r.id===t.roleId)?.profileId,'Independent review must use another account');}
+        p.plan={version:task.planVersion,approved:false,status:'ready',...value};
+        const ids=new Map(value.tasks.map(t=>[t.id,randomUUID()]));
+        value.tasks.forEach(t=>{const role=this.state.roles.find(r=>r.id===t.roleId);const account=this.account(role.profileId);this.state.tasks.push(this.makeTask(p,{id:ids.get(t.id),planTaskId:t.id,title:t.title,prompt:`${t.description}\nAllowed paths: ${JSON.stringify(t.allowedPaths)}\nAcceptance: ${JSON.stringify(t.acceptance)}\nImplement or review only your scoped task. A review/non-coding task must write its declared bounded report artifact in allowedPaths; a text-only reply is incomplete. Do not dispatch more agents, publish, push, install dependencies or edit another checkout. Report actual checks and limitations. Commit approved output on the owned branch with hooks disabled.`,profileId:account.id,provider:account.provider,roleId:t.roleId,dependsOn:t.dependsOn.map(id=>ids.get(id)),allowedPaths:t.allowedPaths,acceptance:t.acceptance,status:t.dependsOn.length?'planned':'ready'}));});
+        this.event(task,'plan_ready','Actual model plan validated; approval required');
+      } catch(e){p.plan.status='failed';p.plan.error=e.message;task.status='failed';task.error='CoS plan invalid: '+e.message;this.event(task,'plan_failed',task.error);}
+    } else if(task.status==='response_ready'&&task.executionPath) {
+      try {task.artifact=(await this.artifact(task)).value;this.event(task,'response_ready','Actual output awaits explicit content review');}catch(e){task.status='blocked';task.error=e.message;this.event(task,'artifact_blocked',e.message);}
+    } else if(['failed','blocked'].includes(task.status)&&task.roleId==='cos') {const p=this.project(task.projectId);if(p.plan?.version===task.planVersion){p.plan.status='failed';p.plan.error=task.error||'Planner failed';}}
+    this.save();
+    if(this.project(task.projectId).scheduler?.enabled)this.track(this.schedule());
+  }
+  async refresh() {
+    if(this.refreshing||this.closed)return;this.refreshing=true;
+    try { for(const t of this.state.tasks.filter(t=>active.has(t.status)&&t.attemptId)){
+      try {await this.consume(t,await this.engine.getTaskStatus(t.attemptId));}catch(e){t.status='unknown_delivery';t.error='Exact request status unavailable: '+e.message;t.updatedAt=now();this.save();}
+    } } finally {this.refreshing=false;}
+  }
+  async start(input) {
+    const p=this.project(input.projectId);demand(p.plan?.approved&&p.plan.status==='ready','Approve the current valid plan before starting',409);
+    demand(input.maxConcurrency===undefined||[1,2].includes(input.maxConcurrency),'Concurrency must be 1 or 2');
+    const identity=await this.worktrees.identity(p.path);demand(identity&&path.resolve(identity.sourceRoot).toLowerCase()===path.resolve(p.path).toLowerCase(),'Writable dispatch requires the exact existing Git root',409);
+    const tasks=this.state.tasks.filter(t=>t.projectId===p.id&&t.planVersion===p.plan.version&&t.roleId!=='cos');
+    tasks.forEach(t=>this.account(t.profileId));
+    if(!p.run)p.run=await this.worktrees.prepareRun({projectPath:p.path,runId:randomUUID()});
+    p.scheduler={enabled:true,maxConcurrency:input.maxConcurrency||1};this.event({projectId:p.id},'start','Approved scheduler started on shared frozen baseline');this.save();this.track(this.schedule());return {runId:p.run.runId,baseline:p.run.snapshotCommit,maxConcurrency:p.scheduler.maxConcurrency};
+  }
+  async schedule() {
+    if(this.scheduling||this.closed)return;this.scheduling=true;
+    try {for(const p of this.state.projects.filter(p=>p.scheduler?.enabled&&p.plan?.approved)) {
+      const tasks=this.state.tasks.filter(t=>t.projectId===p.id&&t.planVersion===p.plan.version&&t.roleId!=='cos');
+      let occupied=tasks.filter(t=>active.has(t.status)).length;
+      for(const task of tasks.filter(t=>['planned','ready'].includes(t.status))) {
+        if(occupied>=p.scheduler.maxConcurrency)break;
+        const dependencies=task.dependsOn.map(id=>this.task(id));if(!dependencies.every(t=>t.status==='accepted'))continue;
+        task.status='preparing';task.attemptId=randomUUID();task.runId=p.run.runId;task.updatedAt=now();this.save();occupied++;
+        try {
+          this.account(task.profileId);for(const dep of dependencies)await this.verifyAccepted(dep);
+          const a=await this.worktrees.prepareAssignment({projectPath:p.path,runId:p.run.runId,assignmentId:task.attemptId,owner:task.profileId,taskMode:'isolated-write'});
+          task.executionPath=a.worktreePath;task.branch=a.branch;
+          for(const dep of dependencies)await this.worktrees.git(a.worktreePath,['merge','--no-edit',dep.artifact.head],{env:gitEnv});
+          task.baseCommit=(await this.worktrees.git(a.worktreePath,['rev-parse','HEAD'])).trim();task.status='running';task.prompt+=`\nSeeded accepted dependency baseline: ${task.baseCommit}\n`+dependencies.map(d=>`Accepted prerequisite ${d.title}: HEAD ${d.artifact.head}; digest ${d.review.artifactDigest}`).join('\n');this.event(task,'dispatch','Owned worktree and accepted prerequisite commits verified');this.save();
+          this.track(this.dispatch(task,{projectPath:p.path,runId:p.run.runId,taskMode:'isolated-write'}));
+        }catch(e){task.status='blocked';task.error=e.message;task.updatedAt=now();this.event(task,'dispatch_blocked',e.message);this.save();occupied--;}
+      }
+    }}finally{this.scheduling=false;}
+  }
+  async artifact(task) {
+    const assignment=await this.worktrees.verifyAssignment(task.attemptId);demand(path.resolve(assignment.worktreePath)===path.resolve(task.executionPath)&&assignment.branch===task.branch,'Task worktree identity mismatch',409);
+    demand(task.baseCommit,'Task baseline unavailable',409);await this.worktrees.git(task.executionPath,['merge-base','--is-ancestor',task.baseCommit,assignment.currentCommit]);
+    const names=[...new Set([...((await this.worktrees.git(task.executionPath,['diff','--name-only','-z',task.baseCommit])).split('\0').filter(Boolean)),...((await this.worktrees.git(task.executionPath,['ls-files','-z','--others','--exclude-standard'])).split('\0').filter(Boolean))])].sort();
+    const root=fs.realpathSync(task.executionPath);
+    const entries=names.map(name=>{demand(!privatePath(name)&&task.allowedPaths?.some(p=>name===p||name.startsWith(p+'/')),'Output outside allowed scope: '+name,409);const file=path.resolve(task.executionPath,name);demand(file.startsWith(path.resolve(task.executionPath)+path.sep),'Output escaped worktree',409);try{const stat=fs.lstatSync(file);demand(stat.isFile()&&!stat.isSymbolicLink(),'Output file is unsupported: '+name,409);const real=fs.realpathSync(file);demand(real.toLowerCase().startsWith((root+path.sep).toLowerCase()),'Output junction escaped worktree: '+name,409);return {name,hash:hash(fs.readFileSync(file)),kind:'file'};}catch(e){if(e.code==='ENOENT')return {name,deleted:true};throw e;}});
+    const value={head:assignment.currentCommit,digest:hash(JSON.stringify({baseCommit:task.baseCommit,entries})),changedFiles:names,checks:[]};
+    let diff=await this.worktrees.git(task.executionPath,['diff','--no-ext-diff','--binary',task.baseCommit]);
+    for(const name of names)if(!(await this.worktrees.git(task.executionPath,['ls-files','--error-unmatch','--',name]).catch(()=>''))){const file=path.join(task.executionPath,name),bytes=fs.readFileSync(file);diff+=`\nUNTRACKED ${name} SHA256 ${hash(bytes)} (${bytes.length} bytes)\n`+(bytes.includes(0)?'[binary file]\n':bytes.subarray(0,20000).toString('utf8')+'\n');}
+    return {value,text:diff.slice(0,512000),truncated:diff.length>512000};
+  }
+  async review(input) {
+    const task=this.task(input.taskId);demand(task.roleId!=='cos'&&['response_ready','rejected','accepted'].includes(task.status),'Only completed writer output can be reviewed',409);demand(typeof input.accepted==='boolean','Accepted must be boolean');const reason=text(input.reason,'Review reason',2000);
+    const actual=await this.artifact(task);demand(task.artifact?.digest===actual.value.digest,'Artifact changed since the displayed response; refresh diff and review again',409);
+    if(input.accepted) {
+      demand(task.response&&actual.value.changedFiles.length&&task.workspaceVerified,'Acceptance requires actual response, verified worktree and nonempty code artifact',409);
+      if((await this.worktrees.git(task.executionPath,['status','--porcelain'])).trim())await this.worktrees.checkpoint(task.attemptId,'Private accepted output '+task.id);
+      const committed=await this.artifact(task);demand(committed.value.digest===actual.value.digest,'Content changed while checkpointing',409);task.artifact=committed.value;task.status='accepted';task.successVerified=true;
+    }else{task.status='rejected';task.successVerified=false;}
+    task.review={accepted:input.accepted,at:now(),reason:'Manual human acceptance: '+reason,artifactDigest:task.artifact.digest};task.updatedAt=now();this.event(task,input.accepted?'accepted':'rejected',task.review.reason);this.save();if(input.accepted)this.track(this.schedule());return task;
+  }
+  async verifyAccepted(task) {
+    demand(task.status==='accepted'&&task.review?.accepted,'Prerequisite is not accepted',409);
+    const actual=(await this.artifact(task)).value;
+    if(actual.digest!==task.review.artifactDigest||actual.head!==task.artifact.head||(await this.worktrees.git(task.executionPath,['status','--porcelain'])).trim()) {
+      task.status='response_ready';task.successVerified=false;task.review=null;task.artifact=actual;task.error='Accepted artifact changed; acceptance invalidated';this.event(task,'acceptance_invalidated',task.error);this.save();throw new ActionError(task.error,409);
+    }return actual;
+  }
+  async cancel(taskId) {
+    const task=this.task(taskId);demand(active.has(task.status),'Task is not running or unresolved',409);
+    const result=await this.engine.cancelTask(task.attemptId);
+    if(result.stopped){task.status='cancelled';task.error=null;task.updatedAt=now();if(task.roleId==='cos'){const p=this.project(task.projectId);p.plan.status='failed';p.plan.error='Planner cancelled';}this.event(task,'cancelled','Owned subprocess exit confirmed');this.save();}
+    else{task.error=result.error;this.event(task,'cancel_unconfirmed',result.error);this.save();}
+    return result;
+  }
+  async gitStatus(p) {
+    try {const repo=await this.worktrees.identity(p.path);if(!repo)return {isGit:false,head:null,branch:null,dirty:false,worktrees:[]};const branch=(await this.worktrees.git(p.path,['branch','--show-current'])).trim();const status=await this.worktrees.git(p.path,['status','--porcelain']);const raw=await this.worktrees.git(p.path,['worktree','list','--porcelain']);return {isGit:true,head:repo.baseCommit,branch,dirty:!!status.trim(),worktrees:raw.trim().split('\n\n').map(block=>Object.fromEntries(block.split('\n').map(line=>{const i=line.indexOf(' ');return i<0?[line,true]:[line.slice(0,i),line.slice(i+1)];})))};}catch(e){return {isGit:false,head:null,branch:null,dirty:false,worktrees:[],error:e.message};}
+  }
+  async integrate(projectId) {
+    const p=this.project(projectId);demand(p.plan?.approved&&p.run,'Approved dispatched plan required',409);const tasks=this.state.tasks.filter(t=>t.projectId===p.id&&t.planVersion===p.plan.version&&t.roleId!=='cos');demand(tasks.length&&tasks.every(t=>t.status==='accepted'),'Every current plan artifact must be explicitly accepted',409);
+    for(const task of tasks)await this.verifyAccepted(task);
+    const a=await this.worktrees.prepareAssignment({projectPath:p.path,runId:p.run.runId,assignmentId:'integration-'+randomUUID(),owner:'coordinator',taskMode:'isolated-write'});let conflict=false,error=null;
+    for(const task of tasks)try{await this.worktrees.git(a.worktreePath,['merge','--no-edit',task.artifact.head],{env:gitEnv});}catch(e){conflict=true;error=e.message;break;}
+    const result={path:a.worktreePath,branch:a.branch,head:(await this.worktrees.git(a.worktreePath,['rev-parse','HEAD'])).trim(),conflict,error,needsAcceptanceChecks:true};p.integration=result;p.scheduler.enabled=false;this.event({projectId:p.id},'private_integration',conflict?'Private integration conflict retained':'Exact accepted commits integrated privately; acceptance checks still required');this.save();return result;
+  }
+  async githubRepos() {
+    if(process.env.TENX_GITHUB_TOKEN)try {
+      const response=await fetch('https://api.github.com/user/repos?per_page=100&sort=updated',{headers:{Authorization:'Bearer '+process.env.TENX_GITHUB_TOKEN,Accept:'application/vnd.github+json','User-Agent':'10XAgents-private','X-GitHub-Api-Version':'2022-11-28'},signal:AbortSignal.timeout(15000)});
+      if(!response.ok)return {available:false,error:'GitHub API HTTP '+response.status,repos:[]};const list=await response.json();return {available:true,source:'token',repos:list.map(r=>({name:r.name,nameWithOwner:r.full_name,url:r.html_url,defaultBranchRef:{name:r.default_branch},isPrivate:r.private}))};
+    }catch{return {available:false,error:'GitHub API request failed',repos:[]};}
+    try {const {stdout}=await execute('gh',['repo','list','--limit','100','--json','name,nameWithOwner,url,defaultBranchRef,isPrivate'],{windowsHide:true,timeout:15000,maxBuffer:1024*1024});this.githubCli=true;return {available:true,source:'gh',repos:JSON.parse(stdout)};}catch{return {available:false,error:'GitHub CLI unavailable or not authenticated; local repository URL remains available',repos:[]};}
+  }
+  async close() {
+    if(this.closed)return;this.closed=true;clearInterval(this.timer);for(const p of this.state.projects)if(p.scheduler)p.scheduler.enabled=false;
+    await this.engine.close?.();await Promise.allSettled([...this.pending]);this.save();
+    try {const lock=JSON.parse(fs.readFileSync(this.lockFile,'utf8'));if(lock.nonce===this.lockNonce)fs.unlinkSync(this.lockFile);}catch{}
+  }
+}
+
+export const defaultDataRoot = () => process.env.TENX_AGENTS_DATA_ROOT || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(),'AppData','Local'),'10XAgents');

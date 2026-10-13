@@ -14,7 +14,7 @@ function id(value) {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(value)) throw new Error('Invalid run/assignment ID');
   return value;
 }
-function privatePath(name) {
+export function privatePath(name) {
   return /(^|\/)(\.git|\.10xmind|\.10xunify|\.codex|\.aws|\.gemini|secrets?|credentials?)(\/|$)/i.test(name)
     || /(^|\/)(\.env(?:\..*)?|auth\.json|credentials?\.json|secrets?\.(?:json|ya?ml)|client_secret[^/]*\.json|service[-_]account[^/]*\.json|\.npmrc|\.pypirc|\.netrc|\.mcp\.json|.*\.(?:pem|key|p12|pfx)|id_rsa(?:\..*)?|id_ed25519(?:\..*)?)$/i.test(name);
 }
@@ -35,7 +35,7 @@ export class WorktreeManager {
   }
   async git(cwd, args, extra = {}) {
     try {
-      const result = await execute('git', ['-c','core.fsmonitor=false','-c',`core.hooksPath=${path.join(this.state,'empty-hooks')}`,'-C',cwd,...args], {
+      const result = await execute('git', ['-c','core.fsmonitor=false','-c',`safe.directory=${path.resolve(cwd)}`,'-c',`core.hooksPath=${path.join(this.state,'empty-hooks')}`,'-C',cwd,...args], {
         windowsHide:true, maxBuffer:32*1024*1024, timeout:60000, ...extra,
         env:{...process.env,...extra.env},
       });
@@ -119,7 +119,7 @@ export class WorktreeManager {
       } finally {if(fs.existsSync(index))fs.unlinkSync(index);}
     });
   }
-  async prepareAssignment({ projectPath, runId, assignmentId=randomUUID(), owner='local', taskMode, threadId }) {
+  async prepareAssignment({ projectPath, runId, assignmentId=randomUUID(), owner='local', taskMode='isolated-write', threadId }) {
     id(assignmentId);
     if(taskMode && !['isolated-write','read-only'].includes(taskMode))throw new Error('Unsupported taskMode');
     const input=fs.realpathSync(projectPath);
@@ -132,7 +132,7 @@ export class WorktreeManager {
     }
     const repo=await this.identity(input);
     if(taskMode==='read-only')return {taskMode:'read-only',sourceRoot:repo?.sourceRoot||input,worktreePath:input,workspaceVerified:false};
-    if(!repo){if(taskMode==='isolated-write')throw new Error('Coding isolation needs an existing Git repository');return null;}
+    if(!repo)throw new Error('Coding isolation needs an existing Git repository');
     if(threadId)throw new Error('Existing thread has no verified worktree ownership; create an independent conversation');
     // Never snapshot an owned worker again just because a caller passed its path.
     const assignments=path.join(this.state,'assignments');
