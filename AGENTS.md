@@ -1,0 +1,5 @@
+# 10XAgents delivery contract
+Build a private Windows upgrade of the installed MultiSpace; approved dark Persian RTL dashboard is the UI baseline. Use actual existing AI accounts and actual Git worktrees. Never report response completion as accepted quality. Never fabricate account health, usage, plans, tests or successful output.
+Own only the paths assigned in the worker prompt; the coordinator owns project manifest, Windows host, shared CONTRACT.md and run ledger. Read CONTRACT.md before editing.
+Do not modify the installed source, profiles, credentials, production files or databases. Do not install dependencies, spawn more agents, send tasks to real accounts, push, deploy or publish. Coordinator performs live checks. Existing Node 24 and .NET 8/NuGet cache suffice.
+Workers may create local checkpoints on their owned branch (user authorized), with hooks disabled. Return exact HEAD, diff, meaningful checks and remaining limitations. Keep scope bounded; failures must be explicit. No fake fallback. Respect parent budget.

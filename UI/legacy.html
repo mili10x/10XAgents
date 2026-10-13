@@ -1,0 +1,1315 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>10X MultiSpace — Isolated Codex & Antigravity Switchboard</title>
+  <style>
+    :root {
+      --bg-main: #090d16;
+      --bg-panel: #111827;
+      --bg-card: #151e31;
+      --bg-card-hover: #1b263d;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.15);
+      --text-primary: #f8fafc;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --accent-indigo: #6366f1;
+      --accent-emerald: #10b981;
+      --accent-cyan: #06b6d4;
+      --accent-pink: #ec4899;
+      --accent-amber: #f59e0b;
+      --danger: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+
+    body {
+      background: radial-gradient(circle at top right, #161f38 0%, var(--bg-main) 55%);
+      color: var(--text-primary);
+      font-family: 'Segoe UI', Tahoma, system-ui, -apple-system, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow-x: hidden;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 18px 28px;
+      background: rgba(17, 24, 39, 0.85);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .brand-logo {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #6366f1, #ec4899);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 16px;
+      color: #fff;
+      box-shadow: 0 6px 20px rgba(99, 102, 241, 0.35);
+      letter-spacing: -0.5px;
+    }
+
+    .brand-title h1 {
+      font-size: 19px;
+      font-weight: 800;
+      letter-spacing: -0.3px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand-title p {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Host Status Strip */
+    .host-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 12px;
+      padding: 16px 28px 6px;
+    }
+
+    .host-pill {
+      background: rgba(21, 30, 49, 0.75);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 11px 15px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .host-pill .label {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      margin-bottom: 3px;
+    }
+
+    .host-pill .val {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-primary);
+      direction: ltr;
+      text-align: right;
+      word-break: break-all;
+    }
+
+    /* Controls Bar */
+    .controls-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 28px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .tabs {
+      display: flex;
+      gap: 8px;
+      background: rgba(17, 24, 39, 0.9);
+      padding: 5px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+    }
+
+    .tab-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-secondary);
+      padding: 7px 15px;
+      border-radius: 8px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.18s;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .tab-btn:hover {
+      color: var(--text-primary);
+    }
+
+    .tab-btn.active {
+      background: var(--accent-indigo);
+      color: #fff;
+      box-shadow: 0 3px 12px rgba(99, 102, 241, 0.35);
+    }
+
+    /* Buttons */
+    .btn {
+      border: 1px solid var(--border-strong);
+      background: #1e293b;
+      color: var(--text-primary);
+      padding: 8px 15px;
+      border-radius: 9px;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      transition: all 0.16s ease;
+    }
+
+    .btn:hover {
+      background: #28354d;
+      border-color: rgba(255, 255, 255, 0.25);
+      transform: translateY(-1px);
+    }
+
+    .btn:active {
+      transform: translateY(0);
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #6366f1, #4f46e5);
+      border-color: rgba(255, 255, 255, 0.2);
+      color: #fff;
+      box-shadow: 0 4px 14px rgba(99, 102, 241, 0.3);
+    }
+
+    .btn-primary:hover {
+      background: linear-gradient(135deg, #7174f7, #5b52f0);
+    }
+
+    .btn-emerald {
+      background: linear-gradient(135deg, #10b981, #059669);
+      border-color: rgba(255, 255, 255, 0.2);
+      color: #fff;
+      box-shadow: 0 4px 14px rgba(16, 185, 129, 0.25);
+    }
+
+    .btn-emerald:hover {
+      background: linear-gradient(135deg, #22c58e, #0ea572);
+    }
+
+    .btn-amber {
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(245, 158, 11, 0.4);
+      color: #fbbf24;
+    }
+
+    .btn-amber:hover {
+      background: rgba(245, 158, 11, 0.24);
+    }
+
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.14);
+      border-color: rgba(239, 68, 68, 0.38);
+      color: #f87171;
+    }
+
+    .btn-danger:hover {
+      background: rgba(239, 68, 68, 0.25);
+    }
+
+    .btn-sm {
+      padding: 6px 11px;
+      font-size: 11.8px;
+      border-radius: 7px;
+    }
+
+    /* Profiles Grid */
+    .grid-container {
+      padding: 6px 28px 36px;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+      gap: 18px;
+      flex: 1;
+    }
+
+    .profile-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      position: relative;
+      overflow: hidden;
+      transition: all 0.2s ease;
+    }
+
+    .profile-card:hover {
+      border-color: var(--border-strong);
+      background: var(--bg-card-hover);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+    }
+
+    .profile-accent-bar {
+      position: absolute;
+      top: 0;
+      right: 0;
+      left: 0;
+      height: 4px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 2px;
+    }
+
+    .app-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 6px;
+      letter-spacing: 0.2px;
+      margin-bottom: 6px;
+    }
+
+    .app-badge.codex {
+      background: rgba(16, 185, 129, 0.15);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
+
+    .app-badge.antigravity {
+      background: rgba(99, 102, 241, 0.16);
+      color: #818cf8;
+      border: 1px solid rgba(99, 102, 241, 0.35);
+    }
+
+    .app-badge.antigravity-ide {
+      background: rgba(236, 72, 153, 0.16);
+      color: #f472b6;
+      border: 1px solid rgba(236, 72, 153, 0.35);
+    }
+
+    .profile-name {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .profile-notes {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .status-pill.running {
+      background: rgba(16, 185, 129, 0.15);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.4);
+    }
+
+    .status-pill.stopped {
+      background: rgba(148, 163, 184, 0.1);
+      color: #94a3b8;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+    }
+
+    .pulse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .status-pill.running .pulse-dot {
+      box-shadow: 0 0 8px #34d399;
+      animation: pulse 1.6s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    /* Account Box */
+    .account-box {
+      background: rgba(9, 13, 22, 0.65);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 11px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .account-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .account-email {
+      font-size: 13px;
+      font-weight: 700;
+      direction: ltr;
+      text-align: left;
+      color: #e2e8f0;
+      user-select: text;
+    }
+
+    .auth-tag {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 5px;
+    }
+
+    .auth-tag.ok {
+      background: rgba(16, 185, 129, 0.15);
+      color: #34d399;
+    }
+
+    .auth-tag.warn {
+      background: rgba(245, 158, 11, 0.15);
+      color: #fbbf24;
+    }
+
+    .meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      gap: 8px;
+    }
+
+    .meta-path {
+      direction: ltr;
+      font-family: Consolas, monospace;
+      font-size: 11px;
+      color: var(--text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 240px;
+    }
+
+    .primary-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .primary-actions .btn {
+      flex: 1;
+    }
+
+    .secondary-actions {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+
+    /* Guide Banner */
+    .guide-banner {
+      margin: 4px 28px 12px;
+      padding: 12px 18px;
+      background: linear-gradient(90deg, rgba(99, 102, 241, 0.12), rgba(16, 185, 129, 0.08));
+      border: 1px solid rgba(99, 102, 241, 0.28);
+      border-radius: 12px;
+      font-size: 12.5px;
+      color: #cbd5e1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      line-height: 1.7;
+    }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 8, 15, 0.78);
+      backdrop-filter: blur(6px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 20px;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal {
+      background: #131c2e;
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      width: 100%;
+      max-width: 520px;
+      padding: 22px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .modal h2 {
+      font-size: 17px;
+      font-weight: 800;
+    }
+
+    .form-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .form-group label {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+
+    .form-input, .form-select {
+      background: #0b101b;
+      border: 1px solid var(--border-strong);
+      color: var(--text-primary);
+      padding: 9px 12px;
+      border-radius: 8px;
+      font-family: inherit;
+      font-size: 13px;
+      outline: none;
+    }
+
+    .form-input:focus, .form-select:focus {
+      border-color: var(--accent-indigo);
+    }
+
+    .input-with-btn {
+      display: flex;
+      gap: 8px;
+    }
+
+    .input-with-btn input {
+      flex: 1;
+      direction: ltr;
+    }
+
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: #e2e8f0;
+      cursor: pointer;
+    }
+
+    /* Toast */
+    #toast {
+      position: fixed;
+      bottom: 22px;
+      left: 22px;
+      background: #1e293b;
+      border: 1px solid var(--border-strong);
+      color: #fff;
+      padding: 12px 18px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+      transform: translateY(120%);
+      opacity: 0;
+      transition: all 0.25s ease;
+      z-index: 100;
+      max-width: 460px;
+    }
+
+    #toast.show {
+      transform: translateY(0);
+      opacity: 1;
+    }
+
+    /* Quota Telemetry Widgets */
+    .host-pill-col {
+      background: rgba(21, 30, 49, 0.82);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 13px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .host-pill-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .quota-box {
+      background: rgba(9, 13, 22, 0.55);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .quota-box-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-secondary);
+      font-weight: 700;
+    }
+
+    .quota-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 8px;
+    }
+
+    .quota-item {
+      background: rgba(21, 30, 49, 0.75);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      border-radius: 8px;
+      padding: 7px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .quota-item-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      direction: ltr;
+    }
+
+    .quota-label {
+      color: #cbd5e1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .quota-pct {
+      font-family: Consolas, monospace;
+      font-size: 11.5px;
+      font-weight: 800;
+    }
+
+    .quota-track {
+      width: 100%;
+      height: 6px;
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 999px;
+      overflow: hidden;
+      direction: ltr;
+    }
+
+    .quota-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.35s ease;
+    }
+
+    .quota-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10px;
+      color: var(--text-muted);
+      direction: ltr;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Topbar -->
+  <header class="topbar">
+    <div class="brand">
+      <img src="app-icon.png" alt="10X MultiSpace" style="width:44px;height:44px;border-radius:11px;box-shadow:0 4px 16px rgba(16,185,129,0.28);" />
+      <div class="brand-title">
+        <h1>10X MultiSpace <span style="font-size:11px;background:rgba(99,102,241,0.2);color:#a5b4fc;padding:2px 8px;border-radius:6px;">v1.3 + Unify Switchboard</span></h1>
+        <p>مرکز فرماندهی، مانیتورینگ لحظه‌ای سهمیه و ارسال تسک دوطرفه (Unify) بین اکانت‌های ایزوله Codex و Antigravity</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <a href="agent_os_dashboard.html" target="_blank" class="btn" style="background:linear-gradient(135deg, #6366f1, #8b5cf6);color:#fff;text-decoration:none;display:inline-flex;align-items:center;gap:6px;font-weight:700;">⚡ مرکز فرماندهی ایجنت‌ها (Agent OS)</a>
+      <button class="btn btn-emerald" onclick="openUnifyModal()">📨 کنسول ارسال تسک (Unify)</button>
+      <button class="btn" onclick="refreshOverview()">🔄 بروزرسانی وضعیت و سهمیه</button>
+      <button class="btn btn-primary" onclick="openProfileModal()">➕ ساخت پروفایل ایزوله جدید</button>
+    </div>
+  </header>
+
+  <!-- Host System Overview Strip -->
+  <section class="host-strip" style="grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));">
+    <div class="host-pill-col">
+      <div class="host-pill-top">
+        <div>
+          <div class="label" style="font-size:11.5px;color:var(--text-secondary);">اکانت پیش‌فرض ویندوز (Codex)</div>
+          <div class="val" id="hostCodexAccount" style="font-size:13px;font-weight:700;direction:ltr;text-align:left;">در حال بررسی...</div>
+        </div>
+        <span class="app-badge codex" id="hostCodexBadge">HOST CODEX</span>
+      </div>
+      <div id="hostCodexQuotaContainer"></div>
+    </div>
+
+    <div class="host-pill-col">
+      <div class="host-pill-top">
+        <div>
+          <div class="label" style="font-size:11.5px;color:var(--text-secondary);">اکانت پیش‌فرض ویندوز (Antigravity)</div>
+          <div class="val" id="hostAgyAccount" style="font-size:13px;font-weight:700;direction:ltr;text-align:left;">در حال بررسی...</div>
+        </div>
+        <span class="app-badge antigravity" id="hostAgyBadge">HOST AGY</span>
+      </div>
+      <div id="hostAgyQuotaContainer"></div>
+    </div>
+
+    <div class="host-pill-col" style="justify-content:center;">
+      <div class="host-pill-top">
+        <div>
+          <div class="label" style="font-size:11.5px;color:var(--text-secondary);">نمونه‌های ایزوله در حال اجرا</div>
+          <div class="val" id="activeInstancesCount" style="direction:rtl;font-size:14px;font-weight:800;margin-top:4px;">0 پروفایل فعال</div>
+        </div>
+        <span class="status-pill running"><span class="pulse-dot"></span>ایزوله ۱۰۰٪</span>
+      </div>
+      <div style="font-size:11.5px;color:var(--text-secondary);line-height:1.6;">
+        📡 مانیتورینگ زنده سهمیه از طریق <code>LanguageServer Connect-RPC</code> و لاگ نشست‌های <code>.codex</code> فعال است.
+      </div>
+    </div>
+  </section>
+
+  <!-- Tip Banner -->
+  <div class="guide-banner">
+    <div>
+      💡 <strong>نحوه لاگین با اکانت‌های مجزا بدون تداخل با مرورگر اصلی:</strong>
+      روی هر پروفایل دکمه <strong>«🔑 لاگین در مرورگر ایزوله»</strong> را بزنید تا یک پنجره مرورگر کاملاً مجزا مخصوص همان پروفایل باز شود؛ یا با دکمه <strong>«🚀 اجرای ایزوله»</strong> مستقیماً برنامه را باز کنید.
+    </div>
+  </div>
+
+  <!-- Filter & Search Controls -->
+  <section class="controls-bar">
+    <div class="tabs">
+      <button class="tab-btn active" data-filter="all" onclick="setFilter('all', this)">همه پروفایل‌ها</button>
+      <button class="tab-btn" data-filter="codex" onclick="setFilter('codex', this)">🟢 OpenAI Codex</button>
+      <button class="tab-btn" data-filter="antigravity" onclick="setFilter('antigravity', this)">🟣 Antigravity 2.0</button>
+      <button class="tab-btn" data-filter="antigravity-ide" onclick="setFilter('antigravity-ide', this)">🩷 Antigravity IDE</button>
+    </div>
+    <div style="font-size:12px;color:var(--text-secondary);" id="profilesRootLabel"></div>
+  </section>
+
+  <!-- Profiles Grid -->
+  <main class="grid-container" id="profilesGrid"></main>
+
+  <!-- Create/Edit Profile Modal -->
+  <div class="modal-backdrop" id="profileModal">
+    <div class="modal">
+      <h2 id="modalTitle">ساخت پروفایل ایزوله جدید</h2>
+      <input type="hidden" id="profId" />
+
+      <div class="form-group">
+        <label>نوع برنامه (Application Type)</label>
+        <select class="form-select" id="profAppKind">
+          <option value="codex">OpenAI Codex Desktop (ChatGPT / Codex App)</option>
+          <option value="antigravity">Google Antigravity 2.0 (Agentic Hub)</option>
+          <option value="antigravity-ide">Google Antigravity IDE (Standalone Code Editor)</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label>نام پروفایل نمایشی</label>
+        <input type="text" class="form-input" id="profName" placeholder="مثلاً: Codex — اکانت دوم (پروژه کاری)" />
+      </div>
+
+      <div class="form-group">
+        <label>توضیحات یا ایمیل راهنما (اختیاری)</label>
+        <input type="text" class="form-input" id="profNotes" placeholder="مثلاً: ایمیل دوم یا توضیح پروژه" />
+      </div>
+
+      <div class="form-group">
+        <label>پوشه پروژه پیش‌فرض (Default Workspace)</label>
+        <div class="input-with-btn">
+          <input type="text" class="form-input" id="profWorkspace" value="E:\project-library-v1\projects" />
+          <button class="btn btn-sm" type="button" onclick="pickWorkspaceFolder()">📁 انتخاب</button>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>رنگ کارت پروفایل</label>
+        <select class="form-select" id="profColor">
+          <option value="#10b981">زمردی (Emerald — #10b981)</option>
+          <option value="#6366f1">نیلی (Indigo — #6366f1)</option>
+          <option value="#06b6d4">فیروزه‌ای (Cyan — #06b6d4)</option>
+          <option value="#ec4899">سرخابی (Pink — #ec4899)</option>
+          <option value="#f59e0b">کهربایی (Amber — #f59e0b)</option>
+        </select>
+      </div>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="profShareSkills" checked />
+        <span>اشتراک‌گذاری خودکار Skills، پلاگین‌ها و MCPهای 10X (از طریق Directory Junction)</span>
+      </label>
+
+      <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:8px;">
+        <button class="btn" type="button" onclick="closeProfileModal()">انصراف</button>
+        <button class="btn btn-primary" type="button" onclick="saveProfileForm()">💾 ذخیره پروفایل</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Unify Multi-Account Task Dispatcher Modal -->
+  <div class="modal-backdrop" id="unifyModal">
+    <div class="modal" style="max-width:760px;max-height:88vh;overflow-y:auto;">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <h2>📨 کنسول ارسال تسک و پیام (10X MultiSpace Unify)</h2>
+        <button class="btn btn-sm" type="button" onclick="closeUnifyModal()">✖ بستن</button>
+      </div>
+      <div style="font-size:12px;color:var(--text-secondary);line-height:1.6;">
+        ارسال مستقیم پیام و تسک به هرکدام از اکانت‌های ایزوله (Codex یا Antigravity) و دریافت پاسخ زنده — دقیقاً مشابه <strong>10XUnify</strong>. (این قابلیت به‌صورت MCP Server با نام <code>10x-multispace-unify</code> در Codex هم فعال شده است).
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div class="form-group">
+          <label>اکانت مقصد (Target Account)</label>
+          <select class="form-select" id="unifyProfileSelect"></select>
+        </div>
+        <div class="form-group">
+          <label>ادامه چت قبلی (Thread ID — اختیاری)</label>
+          <input type="text" class="form-input" id="unifyThreadId" style="direction:ltr;" placeholder="خالی = ساخت چت جدید در اکانت مقصد" />
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>مسیر پروژه (Project Workspace)</label>
+        <input type="text" class="form-input" id="unifyProjectPath" style="direction:ltr;" value="E:\project-library-v1\projects\21-10X-MultiSpace" />
+      </div>
+
+      <div class="form-group">
+        <label>متن پیام یا تسک برای ایجنت مقصد</label>
+        <textarea class="form-input" id="unifyMessage" rows="3" placeholder="دستور یا سوال خود را برای این اکانت بنویسید..."></textarea>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+        <button class="btn btn-sm" type="button" onclick="refreshUnifyTasks()">🔄 بروزرسانی لیست پاسخ‌ها</button>
+        <button class="btn btn-emerald" type="button" id="unifySendBtn" onclick="sendUnifyTask()">🚀 ارسال تسک و دریافت پاسخ</button>
+      </div>
+
+      <div id="unifyActiveResult" style="display:none;background:#0b101b;border:1px solid rgba(16,185,129,0.4);border-radius:10px;padding:12px;font-size:12.5px;line-height:1.7;white-space:pre-wrap;max-height:220px;overflow-y:auto;"></div>
+
+      <div style="border-top:1px solid var(--border);padding-top:10px;">
+        <div style="font-size:12px;font-weight:700;color:var(--text-secondary);margin-bottom:8px;">📋 آخرین تسک‌ها و پاسخ‌های دریافتی از اکانت‌های ایزوله:</div>
+        <div id="unifyTasksList" style="display:flex;flex-direction:column;gap:8px;max-height:220px;overflow-y:auto;"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    let currentOverview = null;
+    let activeFilter = 'all';
+    const pendingRequests = new Map();
+
+    function sendHostRequest(action, payload = {}) {
+      return new Promise((resolve) => {
+        const reqId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+        pendingRequests.set(reqId, resolve);
+        const msg = JSON.stringify({ action, reqId, ...payload });
+        if (window.chrome && window.chrome.webview) {
+          window.chrome.webview.postMessage(msg);
+        } else {
+          resolve({ ok: false, message: 'WebView2 bridge not connected' });
+        }
+      });
+    }
+
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.addEventListener('message', (event) => {
+        const res = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+        if (res.data && res.data.profiles) {
+          currentOverview = res.data;
+          renderOverview();
+        }
+        if (res.reqId && pendingRequests.has(res.reqId)) {
+          const cb = pendingRequests.get(res.reqId);
+          pendingRequests.delete(res.reqId);
+          cb(res);
+        }
+      });
+    }
+
+    function showToast(msg, isError = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.borderColor = isError ? 'rgba(239,68,68,0.6)' : 'rgba(16,185,129,0.5)';
+      el.classList.add('show');
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => el.classList.remove('show'), 4200);
+    }
+
+    async function refreshOverview() {
+      const res = await sendHostRequest('get_overview');
+      if (res && res.data) {
+        currentOverview = res.data;
+        renderOverview();
+      }
+    }
+
+    function setFilter(filter, btnEl) {
+      activeFilter = filter;
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      if (btnEl) btnEl.classList.add('active');
+      renderOverview();
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function quotaColor(pct) {
+      if (pct > 50) return '#10b981';
+      if (pct > 20) return '#f59e0b';
+      return '#ef4444';
+    }
+
+    function renderQuotaBucketsHtml(quotas, emptyText = 'اطلاعات سهمیه پس از اولین اجرای مدل ثبت می‌شود') {
+      if (!quotas || quotas.length === 0) {
+        return `<div style="font-size:11px;color:var(--text-muted);padding:3px 0;">${escapeHtml(emptyText)}</div>`;
+      }
+      return `
+        <div class="quota-grid">
+          ${quotas.map(q => {
+            const pct = Math.max(0, Math.min(100, Number(q.remainingPercent ?? 0)));
+            const col = quotaColor(pct);
+            return `
+              <div class="quota-item">
+                <div class="quota-item-top">
+                  <span class="quota-label" title="${escapeHtml(q.label)}">${escapeHtml(q.label)}</span>
+                  <span class="quota-pct" style="color:${col}">${pct}%</span>
+                </div>
+                <div class="quota-track">
+                  <div class="quota-fill" style="width:${pct}%;background:${col};"></div>
+                </div>
+                <div class="quota-meta">
+                  <span>Rem: ${pct}%</span>
+                  <span>⏱ ${escapeHtml(q.resetCountdown || '—')}</span>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    function renderOverview() {
+      if (!currentOverview) return;
+
+      document.getElementById('hostCodexAccount').textContent =
+        currentOverview.hostDefaultCodexAccount || 'بدون لاگین';
+      document.getElementById('hostAgyAccount').textContent =
+        currentOverview.hostDefaultAntigravityAccount || 'بدون لاگین';
+
+      if (currentOverview.hostDefaultCodexPlan) {
+        document.getElementById('hostCodexBadge').textContent = `HOST CODEX • ${currentOverview.hostDefaultCodexPlan}`;
+      }
+      if (currentOverview.hostDefaultAntigravityPlan) {
+        document.getElementById('hostAgyBadge').textContent = `${currentOverview.hostDefaultAntigravityPlan}`;
+      }
+
+      document.getElementById('hostCodexQuotaContainer').innerHTML =
+        renderQuotaBucketsHtml(currentOverview.hostCodexQuotas, 'نشست فعالی در .codex/sessions یافت نشد');
+      document.getElementById('hostAgyQuotaContainer').innerHTML =
+        renderQuotaBucketsHtml(currentOverview.hostAntigravityQuotas, 'در انتظار اتصال به LanguageServer آنتی‌گراویتی...');
+
+      const runningCount = (currentOverview.profiles || []).filter(x => x.isRunning).length;
+      document.getElementById('activeInstancesCount').textContent =
+        `${runningCount} پنجره ایزوله در حال اجرا (از ${currentOverview.profiles.length} پروفایل)`;
+
+      document.getElementById('profilesRootLabel').textContent =
+        `مسیر ذخیره‌سازی ایزوله: ${currentOverview.profilesRoot}`;
+
+      const grid = document.getElementById('profilesGrid');
+      const filtered = (currentOverview.profiles || []).filter(item => {
+        if (activeFilter === 'all') return true;
+        return item.profile.appKind === activeFilter;
+      });
+
+      if (filtered.length === 0) {
+        grid.innerHTML = `
+          <div style="grid-column:1/-1;text-align:center;padding:48px;color:var(--text-secondary);background:var(--bg-card);border-radius:16px;border:1px dashed var(--border-strong);">
+            هیچ پروفایلی در این دسته وجود ندارد. روی دکمه «➕ ساخت پروفایل ایزوله جدید» کلیک کنید.
+          </div>`;
+        return;
+      }
+
+      grid.innerHTML = filtered.map(item => {
+        const p = item.profile;
+        const appLabel = p.appKind === 'codex'
+          ? 'OpenAI Codex Desktop'
+          : (p.appKind === 'antigravity-ide' ? 'Google Antigravity IDE' : 'Google Antigravity 2.0');
+
+        const isLogged = item.authStatus === 'logged_in';
+        const emailText = item.detectedEmail || 'هنوز اکانتی لاگین نشده است';
+        const planBadge = item.detectedPlan
+          ? `<span class="auth-tag ok">${escapeHtml(item.detectedPlan)}</span>`
+          : `<span class="auth-tag ${isLogged ? 'ok' : 'warn'}">${isLogged ? 'متصل' : 'نیازمند ورود'}</span>`;
+
+        const statusBadge = item.isRunning
+          ? `<span class="status-pill running"><span class="pulse-dot"></span>در حال اجرا • PID ${item.runningPid} (${item.memoryMb} MB)</span>`
+          : `<span class="status-pill stopped"><span class="pulse-dot"></span>متوقف (آماده اجرا)</span>`;
+
+        const primaryBtns = item.isRunning
+          ? `
+            <button class="btn btn-emerald" onclick="focusProfile('${p.id}')">🎯 آوردن پنجره به جلو</button>
+            <button class="btn btn-danger" onclick="stopProfile('${p.id}')">⏹ توقف کامل</button>
+          `
+          : `
+            <button class="btn btn-primary" onclick="launchProfile('${p.id}')">🚀 اجرای ایزوله (${p.appKind === 'codex' ? 'Codex' : 'Antigravity'})</button>
+          `;
+
+        const quotaSection = `
+          <div class="quota-box">
+            <div class="quota-box-header">
+              <span>📊 سهمیه باقی‌مانده مدل‌ها (Quota & Reset)</span>
+              <span style="direction:ltr;color:#818cf8;font-weight:600;">${escapeHtml(item.quotaSource || (isLogged ? 'Ready' : 'No Auth'))}</span>
+            </div>
+            ${renderQuotaBucketsHtml(
+              item.quotas,
+              isLogged
+                ? 'با اجرای این پروفایل، سهمیه لحظه‌ای و تایمر ریست استخراج می‌شود.'
+                : 'ابتدا وارد حساب کاربری این پروفایل شوید تا سهمیه نمایش داده شود.'
+            )}
+          </div>
+        `;
+
+        return `
+          <div class="profile-card">
+            <div class="profile-accent-bar" style="background:${escapeHtml(p.colorHex || '#6366f1')}"></div>
+
+            <div class="card-header">
+              <div>
+                <span class="app-badge ${escapeHtml(p.appKind)}">${escapeHtml(appLabel)}</span>
+                <div class="profile-name">${escapeHtml(p.name)}</div>
+                <div class="profile-notes">${escapeHtml(p.notes || p.accountHint || '')}</div>
+              </div>
+              ${statusBadge}
+            </div>
+
+            <div class="account-box">
+              <div class="account-row">
+                <span style="font-size:11.5px;color:var(--text-secondary);">حساب کاربری شناسایی‌شده:</span>
+                ${planBadge}
+              </div>
+              <div class="account-row">
+                <span class="account-email">${escapeHtml(emailText)}</span>
+              </div>
+              <div class="meta-row">
+                <span>وضعیت: ${escapeHtml(item.authSummary)}</span>
+                <span>${p.shareSkillsAndMcp ? '🔗 Skills & MCP متصل' : 'ایزوله محض'}</span>
+              </div>
+            </div>
+
+            ${quotaSection}
+
+            <div class="primary-actions">
+              ${primaryBtns}
+              <button class="btn" style="background:rgba(99,102,241,0.18);border-color:rgba(99,102,241,0.45);color:#c7d2fe;" onclick="openUnifyModal('${p.id}')" title="ارسال پیام و تسک به این اکانت ایزوله و دریافت پاسخ (مشابه 10XUnify)">
+                📨 ارسال تسک (Unify)
+              </button>
+              <button class="btn btn-amber" onclick="isolatedOAuthLogin('${p.id}')" title="باز کردن مرورگر ایزوله مخصوص این پروفایل و شروع فرآیند لاگین بدون تداخل با مرورگر اصلی">
+                🔑 لاگین در مرورگر ایزوله
+              </button>
+            </div>
+
+            <div class="secondary-actions">
+              <button class="btn btn-sm" onclick="openTerminal('${p.id}')" title="باز کردن ترمینال PowerShell با متغیرهای محیطی ایزوله این اکانت">💻 ترمینال CLI</button>
+              <button class="btn btn-sm" onclick="openBrowser('${p.id}')" title="باز کردن مرورگر Chrome/Edge ایزوله اختصاصی این پروفایل">🌐 مرورگر ایزوله</button>
+              <button class="btn btn-sm" onclick="cloneHostAuth('${p.id}')" title="کپی کردن توکن لاگین اکانت اصلی ویندوز به این پروفایل">📥 کلون از اکانت اصلی</button>
+              <button class="btn btn-sm" onclick="clearAuth('${p.id}')" title="خروج از حساب فعلی در این پروفایل برای لاگین با اکانت جدید">🔄 تعویض اکانت</button>
+              <button class="btn btn-sm" onclick="openFolder('${p.id}')" title="مشاهده فایل‌های این پروفایل در ویندوز اکسپلورر">📂 پوشه</button>
+              <button class="btn btn-sm" onclick="editProfile('${p.id}')">✏️ ویرایش</button>
+              <button class="btn btn-sm btn-danger" onclick="deleteProfile('${p.id}', '${escapeHtml(p.name)}')">🗑</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function launchProfile(profileId) {
+      showToast('در حال راه‌اندازی نمونه ایزوله...');
+      const res = await sendHostRequest('launch_profile', { profileId });
+      showToast(res.message, !res.ok);
+    }
+
+    async function stopProfile(profileId) {
+      const res = await sendHostRequest('stop_profile', { profileId });
+      showToast(res.message, !res.ok);
+    }
+
+    async function focusProfile(profileId) {
+      const res = await sendHostRequest('focus_profile', { profileId });
+      showToast(res.message, !res.ok);
+    }
+
+    async function openTerminal(profileId) {
+      const res = await sendHostRequest('open_terminal', { profileId });
+      showToast(res.message, !res.ok);
+    }
+
+    async function openBrowser(profileId) {
+      const res = await sendHostRequest('open_browser', { profileId });
+      showToast(res.message, !res.ok);
+    }
+
+    async function isolatedOAuthLogin(profileId) {
+      showToast('در حال آماده‌سازی لینک احراز هویت و باز کردن مرورگر ایزوله...');
+      const res = await sendHostRequest('isolated_oauth_login', { profileId });
+      showToast(res.message, !res.ok);
+    }
+
+    async function cloneHostAuth(profileId) {
+      const res = await sendHostRequest('clone_host_auth', { profileId });
+      showToast(res.message, !res.ok);
+    }
+
+    async function clearAuth(profileId) {
+      if (!confirm('آیا می‌خواهید توکن لاگین این پروفایل پاک شود تا با اکانت جدید وارد شوید؟ (تاریخچه چت‌ها حفظ می‌شود)')) return;
+      const res = await sendHostRequest('clear_auth', { profileId });
+      showToast(res.message, !res.ok);
+    }
+
+    async function openFolder(profileId) {
+      await sendHostRequest('open_folder', { profileId });
+    }
+
+    function openProfileModal(existing = null) {
+      document.getElementById('modalTitle').textContent = existing ? 'ویرایش پروفایل ایزوله' : 'ساخت پروفایل ایزوله جدید';
+      document.getElementById('profId').value = existing ? existing.id : '';
+      document.getElementById('profAppKind').value = existing ? existing.appKind : 'codex';
+      document.getElementById('profName').value = existing ? existing.name : '';
+      document.getElementById('profNotes').value = existing ? (existing.notes || '') : '';
+      document.getElementById('profWorkspace').value = existing ? (existing.defaultWorkspace || 'E:\\project-library-v1\\projects') : 'E:\\project-library-v1\\projects';
+      document.getElementById('profColor').value = existing ? (existing.colorHex || '#6366f1') : '#6366f1';
+      document.getElementById('profShareSkills').checked = existing ? !!existing.shareSkillsAndMcp : true;
+      document.getElementById('profileModal').classList.add('open');
+    }
+
+    function closeProfileModal() {
+      document.getElementById('profileModal').classList.remove('open');
+    }
+
+    function editProfile(profileId) {
+      if (!currentOverview) return;
+      const found = currentOverview.profiles.find(x => x.profile.id === profileId);
+      if (found) openProfileModal(found.profile);
+    }
+
+    async function pickWorkspaceFolder() {
+      const res = await sendHostRequest('pick_folder');
+      if (res && res.data && res.data.path) {
+        document.getElementById('profWorkspace').value = res.data.path;
+      }
+    }
+
+    async function saveProfileForm() {
+      const name = document.getElementById('profName').value.trim();
+      if (!name) {
+        showToast('لطفاً نام پروفایل را وارد کنید.', true);
+        return;
+      }
+
+      const profile = {
+        id: document.getElementById('profId').value.trim(),
+        appKind: document.getElementById('profAppKind').value,
+        name,
+        notes: document.getElementById('profNotes').value.trim(),
+        defaultWorkspace: document.getElementById('profWorkspace').value.trim(),
+        colorHex: document.getElementById('profColor').value,
+        shareSkillsAndMcp: document.getElementById('profShareSkills').checked
+      };
+
+      const res = await sendHostRequest('save_profile', { profile });
+      showToast(res.message, !res.ok);
+      if (res.ok) closeProfileModal();
+    }
+
+    async function deleteProfile(profileId, name) {
+      if (!confirm(`آیا از حذف پروفایل «${name}» مطمئن هستید؟`)) return;
+      const deleteDisk = confirm('آیا پوشه داده‌های روی دیسک این پروفایل هم کاملاً پاک شود؟');
+      const res = await sendHostRequest('delete_profile', { profileId, deleteDisk });
+      showToast(res.message, !res.ok);
+    }
+
+    function openUnifyModal(selectedProfileId = null) {
+      const sel = document.getElementById('unifyProfileSelect');
+      if (currentOverview && currentOverview.profiles) {
+        sel.innerHTML = currentOverview.profiles.map(item => {
+          const p = item.profile;
+          const email = item.detectedEmail || 'بدون لاگین';
+          return `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} — ${escapeHtml(email)} (${escapeHtml(p.appKind)})</option>`;
+        }).join('');
+        if (selectedProfileId) {
+          sel.value = selectedProfileId;
+          const found = currentOverview.profiles.find(x => x.profile.id === selectedProfileId);
+          if (found && found.profile.defaultWorkspace) {
+            document.getElementById('unifyProjectPath').value = found.profile.defaultWorkspace;
+          }
+        }
+      }
+      document.getElementById('unifyModal').classList.add('open');
+      refreshUnifyTasks();
+    }
+
+    function closeUnifyModal() {
+      document.getElementById('unifyModal').classList.remove('open');
+    }
+
+    async function refreshUnifyTasks() {
+      const listEl = document.getElementById('unifyTasksList');
+      listEl.innerHTML = `<div style="font-size:12px;color:var(--text-muted);">در حال بارگذاری تسک‌ها...</div>`;
+      const res = await sendHostRequest('unify_list_tasks', {});
+      const tasks = (res && res.data && Array.isArray(res.data.tasks)) ? res.data.tasks : [];
+      if (tasks.length === 0) {
+        listEl.innerHTML = `<div style="font-size:12px;color:var(--text-muted);">هنوز تسکی ثبت نشده است.</div>`;
+        return;
+      }
+      listEl.innerHTML = tasks.map(t => {
+        const stColor = t.status === 'response_ready' ? '#10b981' : (t.status === 'failed' ? '#ef4444' : '#f59e0b');
+        const respPreview = t.response || t.error || 'در حال پردازش...';
+        return `
+          <div style="background:rgba(15,23,42,0.85);border:1px solid var(--border);border-radius:9px;padding:9px 12px;display:flex;flex-direction:column;gap:4px;cursor:pointer;"
+               onclick="selectUnifyTask('${escapeHtml(t.profileId)}', '${escapeHtml(t.threadId || '')}')">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;">
+              <strong>🎯 ${escapeHtml(t.profileId)} <span style="color:var(--text-muted);font-weight:400;">(${escapeHtml(t.appKind)})</span></strong>
+              <span style="color:${stColor};font-weight:700;direction:ltr;">${escapeHtml(t.status)} • Thread: ${escapeHtml((t.threadId || '—').slice(0, 12))}</span>
+            </div>
+            <div style="font-size:12px;color:#cbd5e1;">💬 <strong>تسک:</strong> ${escapeHtml(t.prompt)}</div>
+            <div style="font-size:12px;color:#34d399;white-space:pre-wrap;background:rgba(0,0,0,0.3);padding:6px 8px;border-radius:6px;margin-top:2px;">🤖 <strong>پاسخ:</strong> ${escapeHtml(respPreview)}</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function selectUnifyTask(profileId, threadId) {
+      if (profileId) document.getElementById('unifyProfileSelect').value = profileId;
+      if (threadId) document.getElementById('unifyThreadId').value = threadId;
+      showToast(`چت ${threadId.slice(0, 8)} برای ادامه گفتگو انتخاب شد.`);
+    }
+
+    async function sendUnifyTask() {
+      const profileId = document.getElementById('unifyProfileSelect').value;
+      const projectPath = document.getElementById('unifyProjectPath').value.trim();
+      const threadId = document.getElementById('unifyThreadId').value.trim();
+      const message = document.getElementById('unifyMessage').value.trim();
+
+      if (!profileId || !message) {
+        showToast('لطفاً اکانت مقصد و متن پیام را وارد کنید.', true);
+        return;
+      }
+
+      const btn = document.getElementById('unifySendBtn');
+      const box = document.getElementById('unifyActiveResult');
+      btn.disabled = true;
+      btn.textContent = '⏳ در حال ارسال به ایجنت و دریافت پاسخ...';
+      box.style.display = 'block';
+      box.textContent = `در حال ارسال تسک به پروفایل «${profileId}»... لطفاً چند ثانیه صبر کنید.`;
+
+      const res = await sendHostRequest('unify_send_task', {
+        profileId,
+        projectPath,
+        threadId: threadId || null,
+        message
+      });
+
+      btn.disabled = false;
+      btn.textContent = '🚀 ارسال تسک و دریافت پاسخ';
+
+      const taskObj = res?.data?.task;
+      if (taskObj && typeof taskObj === 'object') {
+        if (taskObj.threadId) {
+          document.getElementById('unifyThreadId').value = taskObj.threadId;
+        }
+        box.textContent = `✅ وضعیت: ${taskObj.status}\n🧵 Thread ID: ${taskObj.threadId || '—'}\n\n🤖 پاسخ ایجنت (${profileId}):\n${taskObj.response || taskObj.error || 'بدون خروجی متنی'}`;
+      } else {
+        box.textContent = res.message || 'خطا در اجرای تسک';
+      }
+
+      refreshUnifyTasks();
+    }
+
+    // Initial load + fast follow-up after background quota probe + live status polling every 4 seconds
+    window.addEventListener('DOMContentLoaded', () => {
+      refreshOverview();
+      setTimeout(refreshOverview, 1500);
+      setTimeout(refreshOverview, 3000);
+      setInterval(refreshOverview, 4000);
+    });
+  </script>
+</body>
+</html>

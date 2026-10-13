@@ -1,0 +1,7 @@
+bin/
+obj/
+.10xmind/
+runtime-data/
+*.log
+*.zip
+artifacts/
