@@ -1,6 +1,8 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Forms;
@@ -14,175 +16,120 @@ namespace TenXMultiSpace
 {
     public partial class MainWindow : Window
     {
-        private readonly IsolationEngine _engine;
+        private IsolationEngine? _accountEngine;
+        private IsolationEngine _engine => _accountEngine ??= new IsolationEngine();
         private NotifyIcon? _trayIcon;
-        private bool _forceExit;
-
+        private Process? _runtime;
+        private int _runtimePort;
+        private readonly string _dataRoot;
+        private readonly string _startupLog;
+        private bool _closing;
         public MainWindow()
         {
             InitializeComponent();
-            _engine = new IsolationEngine();
+            var args=Environment.GetCommandLineArgs();
+            var i=Array.IndexOf(args,"--data-root");
+            _dataRoot=i>=0&&i+1<args.Length ? Path.GetFullPath(args[i+1]) : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"10XAgents");
+            Directory.CreateDirectory(_dataRoot);
+            _startupLog=Path.Combine(_dataRoot,"host.log");
             try
             {
-                string icoPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app-icon.ico");
-                if (File.Exists(icoPath))
-                {
-                    Icon = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(icoPath, UriKind.Absolute));
-                }
+                var icoPath=Path.Combine(AppContext.BaseDirectory,"app-icon.ico");
+                if(File.Exists(icoPath)) Icon=System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(icoPath));
+                _trayIcon=new NotifyIcon{Text="10XAgents",Icon=File.Exists(icoPath)?new Icon(icoPath):SystemIcons.Application,Visible=true};
+                var menu=new ContextMenuStrip();
+                menu.Items.Add("باز کردن 10XAgents",null,(_,_)=>{Show();WindowState=WindowState.Normal;Activate();});
+                menu.Items.Add("خروج",null,(_,_)=>Close());
+                _trayIcon.ContextMenuStrip=menu;
+                _trayIcon.DoubleClick+=(_,_)=>{Show();WindowState=WindowState.Normal;Activate();};
             }
-            catch { }
-            InitializeSystemTray();
-            Loaded += MainWindow_Loaded;
-            Closing += MainWindow_Closing;
+            catch{ }
+            Loaded+=MainWindow_Loaded;
+            Closing+=MainWindow_Closing;
         }
 
-        private void InitializeSystemTray()
+        private async void MainWindow_Loaded(object sender,RoutedEventArgs e)
         {
             try
             {
-                string icoPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app-icon.ico");
-                Icon trayIco = File.Exists(icoPath) ? new Icon(icoPath) : SystemIcons.Shield;
-                _trayIcon = new NotifyIcon
+                var node=Path.Combine(AppContext.BaseDirectory,"runtime","node.exe");
+                if(!File.Exists(node)) node="node";
+                var launch=Path.Combine(_dataRoot,$"host-launch-{Environment.ProcessId}.json");
+                if(File.Exists(launch)) File.Delete(launch);
+                var psi=new ProcessStartInfo(node){WorkingDirectory=AppContext.BaseDirectory,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
+                foreach(var arg in new[]{Path.Combine(AppContext.BaseDirectory,"runtime","server.mjs"),"--port","0","--data-root",_dataRoot,"--launch-file",launch}) psi.ArgumentList.Add(arg);
+                _runtime=Process.Start(psi)??throw new InvalidOperationException("موتور 10XAgents شروع نشد.");
+                _runtime.OutputDataReceived+=(_,a)=>{ /* Do not log runtime output; it may contain private task content. */ };
+                _runtime.ErrorDataReceived+=(_,a)=>{if(!string.IsNullOrWhiteSpace(a.Data)) File.AppendAllText(_startupLog,"Runtime: "+a.Data+Environment.NewLine);};
+                _runtime.BeginOutputReadLine();_runtime.BeginErrorReadLine();
+                for(var n=0;n<200&&!File.Exists(launch);n++)
                 {
-                    Text = "10X MultiSpace — Codex & Antigravity Switchboard",
-                    Icon = trayIco,
-                    Visible = true
-                };
-
-                var menu = new ContextMenuStrip();
-                menu.Items.Add("باز کردن داشبورد 10X MultiSpace", null, (_, _) => ShowMainWindow());
-                menu.Items.Add(new ToolStripSeparator());
-
-                foreach (var p in _engine.LoadProfiles())
+                    if(_runtime.HasExited) throw new InvalidOperationException("موتور برنامه متوقف شد؛ host.log را بررسی کنید.");
+                    await Task.Delay(100);
+                }
+                if(!File.Exists(launch)) throw new TimeoutException("موتور برنامه آماده نشد.");
+                var info=JObject.Parse(await File.ReadAllTextAsync(launch));
+                var launchUrl=info["url"]?.ToString()??throw new InvalidDataException("نشست برنامه دریافت نشد.");
+                var uri=new Uri(launchUrl);
+                _runtimePort=uri.Port;
+                if(uri.Scheme!="http"||uri.Host!="127.0.0.1"||_runtimePort<=0) throw new InvalidDataException("نشست معتبر نیست.");
+                var environment=await CoreWebView2Environment.CreateAsync(null,Path.Combine(_dataRoot,"WebView2Cache"));
+                await MainWebView.EnsureCoreWebView2Async(environment);
+                var web=MainWebView.CoreWebView2;
+                web.Settings.IsStatusBarEnabled=false;
+                web.Settings.AreDefaultContextMenusEnabled=false;
+                web.Settings.AreDevToolsEnabled=false;
+                web.WebMessageReceived+=CoreWebView2_WebMessageReceived;
+                web.NavigationStarting+=(_,a)=>{if(!TrustedSource(a.Uri)){a.Cancel=true;OpenExternal(a.Uri);}};
+                web.NewWindowRequested+=(_,a)=>{a.Handled=true;if(TrustedSource(a.Uri))web.Navigate(a.Uri);else OpenExternal(a.Uri);};
+                web.NavigationCompleted+=async(_,a)=>
                 {
-                    var profileCopy = p;
-                    menu.Items.Add($"🚀 اجرای {profileCopy.Name}", null, (_, _) =>
+                    if(!a.IsSuccess){File.AppendAllText(_startupLog,"Navigation failed: "+a.WebErrorStatus+Environment.NewLine);return;}
+                    File.AppendAllText(_startupLog,"Navigation ready 10XAgents "+DateTimeOffset.UtcNow.ToString("O")+Environment.NewLine);
+                    var capture=Environment.GetEnvironmentVariable("TENX_CAPTURE_PATH");
+                    if(!string.IsNullOrWhiteSpace(capture))
                     {
-                        _engine.LaunchProfile(profileCopy.Id);
-                    });
-                }
-
-                menu.Items.Add(new ToolStripSeparator());
-                menu.Items.Add("خروج کامل از برنامه", null, (_, _) =>
-                {
-                    _forceExit = true;
-                    if (_trayIcon != null) _trayIcon.Visible = false;
-                    System.Windows.Application.Current.Shutdown();
-                });
-
-                _trayIcon.ContextMenuStrip = menu;
-                _trayIcon.DoubleClick += (_, _) => ShowMainWindow();
-            }
-            catch { }
-        }
-
-        private void ShowMainWindow()
-        {
-            Show();
-            if (WindowState == WindowState.Minimized)
-                WindowState = WindowState.Normal;
-            Activate();
-        }
-
-        private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
-        {
-            if (!_forceExit)
-            {
-                // Allow normal close on Alt+F4 or X button, but dispose tray cleanly
-                if (_trayIcon != null)
-                {
-                    _trayIcon.Visible = false;
-                    _trayIcon.Dispose();
-                    _trayIcon = null;
-                }
-            }
-        }
-
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        private static extern bool SetForegroundWindow(IntPtr hWnd);
-
-        private const int SW_SHOWNORMAL = 1;
-
-        private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
-        {
-            string logFile = Path.Combine(_engine.StorageRoot, "startup.log");
-            try
-            {
-                // Force window visibility even if parent shell passed SW_HIDE
-                var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-                if (hwnd != IntPtr.Zero)
-                {
-                    ShowWindow(hwnd, SW_SHOWNORMAL);
-                    SetForegroundWindow(hwnd);
-                }
-                WindowState = WindowState.Normal;
-                Activate();
-                Topmost = true;
-                Topmost = false;
-                Focus();
-
-                File.WriteAllText(logFile, $"[{DateTime.Now:HH:mm:ss}] MainWindow_Loaded started (HWND={hwnd})\n");
-                string webViewDataDir = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "10XMultiSpace",
-                    "WebView2Cache");
-                Directory.CreateDirectory(webViewDataDir);
-
-                var env = await CoreWebView2Environment.CreateAsync(null, webViewDataDir);
-                await MainWebView.EnsureCoreWebView2Async(env);
-                File.AppendAllText(logFile, $"[{DateTime.Now:HH:mm:ss}] CoreWebView2 initialized\n");
-
-                MainWebView.CoreWebView2.Settings.IsStatusBarEnabled = false;
-                MainWebView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
-                MainWebView.CoreWebView2.WebMessageReceived += CoreWebView2_WebMessageReceived;
-
-                MainWebView.CoreWebView2.NavigationCompleted += async (_, navArgs) =>
-                {
-                    File.AppendAllText(logFile, $"[{DateTime.Now:HH:mm:ss}] NavigationCompleted Success={navArgs.IsSuccess}\n");
-                    string? captureTarget = Environment.GetEnvironmentVariable("TENX_CAPTURE_PATH");
-                    if (!string.IsNullOrWhiteSpace(captureTarget))
-                    {
-                        await Task.Delay(3500);
-                        try
-                        {
-                            string? dir = Path.GetDirectoryName(captureTarget);
-                            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-                            {
-                                using var fs = new FileStream(captureTarget, FileMode.Create, FileAccess.Write);
-                                await MainWebView.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, fs);
-                                File.AppendAllText(logFile, $"[{DateTime.Now:HH:mm:ss}] Preview captured to {captureTarget}\n");
-                            }
-                        }
-                        catch (Exception capEx)
-                        {
-                            File.AppendAllText(logFile, $"[{DateTime.Now:HH:mm:ss}] CapturePreview error: {capEx.Message}\n");
-                        }
+                        await Task.Delay(2500);
+                        using var stream=new FileStream(capture,FileMode.Create,FileAccess.Write);
+                        await web.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,stream);
                     }
                 };
-
-                string uiPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "UI", "index.html");
-                if (File.Exists(uiPath))
-                {
-                    MainWebView.CoreWebView2.Navigate(new Uri(uiPath).AbsoluteUri);
-                }
-                else
-                {
-                    MainWebView.NavigateToString("<h2 style='color:white;font-family:sans-serif;padding:24px;'>UI/index.html not found</h2>");
-                }
+                web.Navigate(launchUrl);
             }
-            catch (Exception ex)
+            catch(Exception ex)
             {
-                File.AppendAllText(logFile, $"[{DateTime.Now:HH:mm:ss}] Error: {ex}\n");
+                File.AppendAllText(_startupLog,"Startup failed: "+ex+Environment.NewLine);
+                MainWebView.NavigateToString("<html lang='fa' dir='rtl'><body style='background:#111214;color:#eee;font:16px Tahoma;padding:40px'><h2>10XAgents</h2><p>برنامه شروع نشد. خطا و مسیر بررسی:</p><pre style='white-space:pre-wrap'>"+System.Net.WebUtility.HtmlEncode(ex.Message)+"</pre><p>"+System.Net.WebUtility.HtmlEncode(_startupLog)+"</p></body></html>");
             }
         }
-
+        private bool TrustedSource(string value)=>Uri.TryCreate(value,UriKind.Absolute,out var uri)&&uri.Scheme=="http"&&uri.Host=="127.0.0.1"&&uri.Port==_runtimePort;
+        private static void OpenExternal(string value)
+        {
+            if(Uri.TryCreate(value,UriKind.Absolute,out var uri)&&uri.Scheme=="https")
+                try{Process.Start(new ProcessStartInfo(value){UseShellExecute=true});}catch{ }
+        }
+        private async void MainWindow_Closing(object? sender,System.ComponentModel.CancelEventArgs e)
+        {
+            if(_closing)return;
+            e.Cancel=true;_closing=true;
+            try
+            {
+                if(_runtime is {HasExited:false})
+                {
+                    await _runtime.StandardInput.WriteLineAsync("shutdown");
+                    _runtime.StandardInput.Close();
+                    var stopped=_runtime.WaitForExitAsync();
+                    if(await Task.WhenAny(stopped,Task.Delay(5000))!=stopped) _runtime.Kill(entireProcessTree:true);
+                }
+            }catch{ }
+            _trayIcon?.Dispose();_runtime?.Dispose();
+            Close();
+        }
         private async void CoreWebView2_WebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
             try
             {
+                if (!TrustedSource(e.Source)) return;
                 string raw = e.TryGetWebMessageAsString();
                 if (string.IsNullOrWhiteSpace(raw))
                     return;
@@ -191,7 +138,8 @@ namespace TenXMultiSpace
                 string action = req["action"]?.ToString() ?? string.Empty;
                 string reqId = req["reqId"]?.ToString() ?? string.Empty;
                 string profileId = req["profileId"]?.ToString() ?? string.Empty;
-                string actionLog = Path.Combine(_engine.StorageRoot, "action.log");
+                if (action != "pick_folder" && new Uri(e.Source).AbsolutePath != "/legacy") { SendResponse(reqId, false, "عملیات حساب فقط در بخش مدیریت حساب‌ها مجاز است.", null); return; }
+                string actionLog = Path.Combine(_dataRoot, "account-actions.log");
                 if (action != "get_overview")
                 {
                     try { File.AppendAllText(actionLog, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] Action={action} ProfileId={profileId}\n"); } catch { }
@@ -315,93 +263,18 @@ namespace TenXMultiSpace
                     }
 
                     case "unify_list_tasks":
-                    {
-                        var argsList = new System.Collections.Generic.List<string> { "tasks" };
-                        if (!string.IsNullOrWhiteSpace(profileId))
-                        {
-                            argsList.Add("--profile");
-                            argsList.Add(profileId);
-                        }
-                        var (ok, output) = await RunUnifyCliAsync(argsList.ToArray());
-                        object? parsed = null;
-                        try { parsed = JToken.Parse(output); } catch { parsed = output; }
-                        SendResponse(reqId, ok, ok ? "OK" : output, new { tasks = parsed });
-                        break;
-                    }
-
                     case "unify_send_task":
-                    {
-                        string message = req["message"]?.ToString() ?? string.Empty;
-                        string projectPath = req["projectPath"]?.ToString() ?? @"E:\project-library-v1\projects\21-10X-MultiSpace";
-                        string? threadId = req["threadId"]?.ToString();
-
-                        var argsList = new System.Collections.Generic.List<string>
-                        {
-                            "send",
-                            "--profile", profileId,
-                            "--project", projectPath,
-                            "--message", message
-                        };
-                        if (!string.IsNullOrWhiteSpace(threadId))
-                        {
-                            argsList.Add("--thread");
-                            argsList.Add(threadId);
-                        }
-
-                        var (ok, output) = await RunUnifyCliAsync(argsList.ToArray());
-                        object? parsed = null;
-                        try { parsed = JToken.Parse(output); } catch { parsed = output; }
-                        SendResponse(reqId, ok, ok ? "تسک اجرا شد و پاسخ دریافت گردید." : output, new { task = parsed });
+                        SendResponse(reqId, false, "مدیریت کارها در داشبورد 10XAgents انجام می‌شود؛ برای حفظ ایزولاسیون از پروژه و چرخهٔ جدید استفاده کنید.", null);
                         break;
-                    }
+                    default:
+                        SendResponse(reqId, false, "عملیات ناشناخته", null);
+                        break;
                 }
             }
             catch (Exception ex)
             {
                 SendResponse("err", false, $"خطای داخلی: {ex.Message}", null);
             }
-        }
-
-        private async Task<(bool ok, string output)> RunUnifyCliAsync(string[] cliArgs)
-        {
-            return await Task.Run(() =>
-            {
-                try
-                {
-                    string scriptPath = Path.Combine(_engine.StorageRoot, "codebase", "unify", "multispace-unify.mjs");
-                    var psi = new System.Diagnostics.ProcessStartInfo
-                    {
-                        FileName = "node",
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                        StandardOutputEncoding = System.Text.Encoding.UTF8,
-                        StandardErrorEncoding = System.Text.Encoding.UTF8
-                    };
-                    psi.ArgumentList.Add(scriptPath);
-                    foreach (var a in cliArgs)
-                    {
-                        psi.ArgumentList.Add(a);
-                    }
-
-                    using var proc = System.Diagnostics.Process.Start(psi);
-                    if (proc == null)
-                        return (false, "امکان اجرای Node.js برای Unify وجود ندارد.");
-
-                    string stdout = proc.StandardOutput.ReadToEnd();
-                    string stderr = proc.StandardError.ReadToEnd();
-                    proc.WaitForExit(120000);
-                    if (proc.ExitCode == 0 && !string.IsNullOrWhiteSpace(stdout))
-                        return (true, stdout.Trim());
-
-                    return (false, !string.IsNullOrWhiteSpace(stderr) ? stderr.Trim() : stdout.Trim());
-                }
-                catch (Exception ex)
-                {
-                    return (false, ex.Message);
-                }
-            });
         }
 
         private void SendResponse(string reqId, bool ok, string message, object? data)

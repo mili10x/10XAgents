@@ -7,10 +7,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
-    <AssemblyName>10XMultiSpace</AssemblyName>
+    <AssemblyName>10XAgents</AssemblyName>
     <RootNamespace>TenXMultiSpace</RootNamespace>
-    <Version>1.0.0</Version>
-    <Product>10X MultiSpace - Isolated AI Account Switchboard</Product>
+    <Version>0.1.0</Version>
+    <Product>10XAgents - Private Agent Workspace</Product>
     <Company>10X Ecosystem (Milad Mahmoudi)</Company>
     <ApplicationIcon>app-icon.ico</ApplicationIcon>
   </PropertyGroup>
@@ -29,4 +29,7 @@
     </None>
   </ItemGroup>
 
+  <ItemGroup>
+    <None Update="runtime\**\*.mjs"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory><CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory></None>
+  </ItemGroup>
 </Project>

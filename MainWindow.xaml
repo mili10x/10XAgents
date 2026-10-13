@@ -2,14 +2,14 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
-        Title="10X MultiSpace — Isolated Codex &amp; Antigravity Switchboard"
+        Title="10XAgents"
         Width="1260"
         Height="840"
-        MinWidth="960"
-        MinHeight="640"
+        MinWidth="420"
+        MinHeight="540"
         WindowStartupLocation="CenterScreen"
-        Background="#090D16">
-    <Grid Background="#090D16">
-        <wv2:WebView2 x:Name="MainWebView" DefaultBackgroundColor="#090D16" />
+        Background="#111214">
+    <Grid Background="#111214">
+        <wv2:WebView2 x:Name="MainWebView" DefaultBackgroundColor="#111214" />
     </Grid>
 </Window>

@@ -97,6 +97,7 @@ namespace TenXMultiSpace
                         si.wShowWindow = SW_SHOWNORMAL;
 
                         var cmd = new StringBuilder($"\"{exePath}\"");
+                        foreach (var arg in e.Args) cmd.Append(' ').Append(QuoteArgument(arg));
                         string workDir = Path.GetDirectoryName(exePath) ?? AppDomain.CurrentDomain.BaseDirectory;
                         if (CreateProcessW(exePath, cmd, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, workDir, ref si, out _))
                         {
@@ -106,35 +107,6 @@ namespace TenXMultiSpace
                     }
                 }
 
-                // 2. Check existing 10XMultiSpace processes
-                int currentPid = Environment.ProcessId;
-                IntPtr hDefaultDesk = OpenDesktop("Default", 0, false, 0x01FF);
-                var existing = Process.GetProcessesByName("10XMultiSpace");
-                foreach (var proc in existing)
-                {
-                    if (proc.Id == currentPid)
-                        continue;
-
-                    try
-                    {
-                        IntPtr visibleHwnd = FindVisibleWindowOnDesktop(hDefaultDesk, proc.Id);
-                        if (visibleHwnd != IntPtr.Zero)
-                        {
-                            // Existing visible window on user's Default desktop: bring to front and exit duplicate
-                            ShowWindowAsync(visibleHwnd, IsIconic(visibleHwnd) ? SW_RESTORE : SW_SHOWNORMAL);
-                            SetForegroundWindow(visibleHwnd);
-                            Environment.Exit(0);
-                            return;
-                        }
-                        else
-                        {
-                            // Headless/zombie instance: kill only that process (not child apps)
-                            proc.Kill(false);
-                            proc.WaitForExit(1500);
-                        }
-                    }
-                    catch { }
-                }
             }
             catch { }
 
@@ -155,6 +127,20 @@ namespace TenXMultiSpace
             }
             catch { }
             return string.Empty;
+        }
+
+        private static string QuoteArgument(string value)
+        {
+            var result=new StringBuilder("\"");
+            var slashes=0;
+            foreach(var c in value)
+            {
+                if(c=='\\'){slashes++;continue;}
+                if(c=='"')result.Append('\\',slashes*2+1).Append(c);
+                else result.Append('\\',slashes).Append(c);
+                slashes=0;
+            }
+            return result.Append('\\',slashes*2).Append('"').ToString();
         }
 
         private static IntPtr FindVisibleWindowOnDesktop(IntPtr hDesktop, int targetPid)
