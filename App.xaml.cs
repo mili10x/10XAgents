@@ -9,6 +9,8 @@ namespace TenXMultiSpace
 {
     public partial class App : System.Windows.Application
     {
+        private System.Threading.Mutex? _instance;
+        private bool _ownsInstance;
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
         [DllImport("user32.dll")]
@@ -110,7 +112,24 @@ namespace TenXMultiSpace
             }
             catch { }
 
+            var argumentIndex=Array.IndexOf(e.Args,"--data-root");
+            var dataRoot=argumentIndex>=0&&argumentIndex+1<e.Args.Length?Path.GetFullPath(e.Args[argumentIndex+1]):Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"10XAgents");
+            var identity=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(dataRoot.ToLowerInvariant())));
+            _instance=new System.Threading.Mutex(true,"Local\\10XAgents-"+identity,out _ownsInstance);
+            if(!_ownsInstance)
+            {
+                foreach(var existing in Process.GetProcessesByName("10XAgents"))
+                    try{if(existing.MainWindowHandle!=IntPtr.Zero){ShowWindowAsync(existing.MainWindowHandle,SW_RESTORE);SetForegroundWindow(existing.MainWindowHandle);break;}}catch{ }
+                Shutdown();return;
+            }
             base.OnStartup(e);
+        }
+
+        protected override void OnExit(ExitEventArgs e)
+        {
+            if(_ownsInstance)_instance?.ReleaseMutex();
+            _instance?.Dispose();
+            base.OnExit(e);
         }
 
         private static string GetCurrentDesktopName()
