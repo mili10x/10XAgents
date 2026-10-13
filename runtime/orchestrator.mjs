@@ -238,8 +238,19 @@ export class Orchestrator {
     const p=this.project(projectId);demand(p.plan?.approved&&p.run,'Approved dispatched plan required',409);const tasks=this.state.tasks.filter(t=>t.projectId===p.id&&t.planVersion===p.plan.version&&t.roleId!=='cos');demand(tasks.length&&tasks.every(t=>t.status==='accepted'),'Every current plan artifact must be explicitly accepted',409);
     for(const task of tasks)await this.verifyAccepted(task);
     const a=await this.worktrees.prepareAssignment({projectPath:p.path,runId:p.run.runId,assignmentId:'integration-'+randomUUID(),owner:'coordinator',taskMode:'isolated-write'});let conflict=false,error=null;
-    for(const task of tasks)try{await this.worktrees.git(a.worktreePath,['merge','--no-edit',task.artifact.head],{env:gitEnv});}catch(e){conflict=true;error=e.message;break;}
-    const result={path:a.worktreePath,branch:a.branch,head:(await this.worktrees.git(a.worktreePath,['rev-parse','HEAD'])).trim(),conflict,error,needsAcceptanceChecks:true};p.integration=result;p.scheduler.enabled=false;this.event({projectId:p.id},'private_integration',conflict?'Private integration conflict retained':'Exact accepted commits integrated privately; acceptance checks still required');this.save();return result;
+    for(const task of tasks)try{
+      await this.worktrees.git(a.worktreePath,['merge','--no-edit',task.artifact.head],{env:gitEnv});
+      for(const name of task.artifact.changedFiles){
+        const acceptedFile=path.join(task.executionPath,name),integratedFile=path.join(a.worktreePath,name);
+        demand(fs.existsSync(acceptedFile)===fs.existsSync(integratedFile),'Integrated file existence differs from accepted output: '+name,409);
+        if(fs.existsSync(integratedFile)){
+          const stat=fs.lstatSync(integratedFile),real=fs.realpathSync(integratedFile);
+          demand(stat.isFile()&&!stat.isSymbolicLink()&&real.toLowerCase().startsWith((fs.realpathSync(a.worktreePath)+path.sep).toLowerCase()),'Integrated file escaped worktree: '+name,409);
+          demand(hash(fs.readFileSync(acceptedFile))===hash(fs.readFileSync(integratedFile)),'Integrated bytes differ from accepted output: '+name,409);
+        }
+      }
+    }catch(e){conflict=true;error=e.message;break;}
+    const result={path:a.worktreePath,branch:a.branch,head:(await this.worktrees.git(a.worktreePath,['rev-parse','HEAD'])).trim(),conflict,error,contentVerified:!conflict,needsAcceptanceChecks:true};p.integration=result;p.scheduler.enabled=false;this.event({projectId:p.id},'private_integration',conflict?'Private integration failed; inspect retained output: '+error:'Exact accepted commits and file bytes integrated privately; acceptance checks still required');this.save();return result;
   }
   async githubRepos() {
     if(process.env.TENX_GITHUB_TOKEN)try {

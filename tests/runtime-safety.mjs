@@ -59,14 +59,29 @@ test('fixture schema: reject cycle, unassigned role, whole-root/private paths an
 
 test('fixture actual Git: dependent dispatch waits for acceptance, exact commits integrate privately, original source preserved',async()=>{
   const f=await fixture();try{
+    await git(f.source,['config','core.autocrlf','true']);
     const p=await planned(f);await f.runtime.action({action:'start',projectId:p.id});await drain(f.runtime);
     const writers=f.runtime.state.tasks.filter(t=>t.roleId==='coder');assert.equal(writers[0].status,'response_ready');assert.equal(writers[1].status,'planned');assert.equal(f.engine.count,2);
     await f.runtime.action({action:'review',taskId:writers[0].id,accepted:true,reason:'Fixture inspected actual first diff'});await drain(f.runtime);
-    assert.equal(writers[1].status,'response_ready');assert.equal(fs.readFileSync(path.join(writers[1].executionPath,'first.txt'),'utf8').replaceAll('\r\n','\n'),'accepted first fixture\n');
+    assert.equal(writers[1].status,'response_ready');assert.equal(fs.readFileSync(path.join(writers[1].executionPath,'first.txt'),'utf8'),'accepted first fixture\n');
     await f.runtime.action({action:'review',taskId:writers[1].id,accepted:true,reason:'Fixture inspected actual dependent diff'});await drain(f.runtime);
-    const result=await f.runtime.action({action:'integrate',projectId:p.id});assert.equal(result.conflict,false);assert.equal(result.needsAcceptanceChecks,true);assert.equal(fs.readFileSync(path.join(result.path,'second.txt'),'utf8').replaceAll('\r\n','\n'),'accepted first fixture\n');
+    const result=await f.runtime.action({action:'integrate',projectId:p.id});assert.equal(result.conflict,false);assert.equal(result.contentVerified,true);assert.equal(result.needsAcceptanceChecks,true);assert.equal(fs.readFileSync(path.join(result.path,'second.txt'),'utf8'),'accepted first fixture\n');
     assert.equal(await git(f.source,['rev-parse','HEAD']),f.head);assert.equal(fs.readFileSync(path.join(f.source,'first.txt'),'utf8'),'original fixture\n');assert.equal(await git(f.source,['status','--porcelain']),'');
     fs.writeFileSync(path.join(writers[0].executionPath,'first.txt'),'changed after acceptance\n');await assert.rejects(f.runtime.action({action:'integrate',projectId:p.id}),/changed/);assert.equal(writers[0].successVerified,false);assert.equal(writers[0].review,null);
+  }finally{await f.runtime.close();}
+});
+
+test('fixture integration rejects checkout filters that change accepted bytes',async()=>{
+  const f=await fixture();try{
+    fs.writeFileSync(path.join(f.source,'.gitattributes'),'second.txt text eol=crlf\n');
+    const p=await planned(f);await f.runtime.action({action:'start',projectId:p.id});await drain(f.runtime);
+    const writers=f.runtime.state.tasks.filter(t=>t.roleId==='coder');
+    await f.runtime.action({action:'review',taskId:writers[0].id,accepted:true,reason:'Fixture exact LF output'});await drain(f.runtime);
+    await f.runtime.action({action:'review',taskId:writers[1].id,accepted:true,reason:'Fixture exact LF dependent output'});await drain(f.runtime);
+    const result=await f.runtime.action({action:'integrate',projectId:p.id});
+    assert.equal(result.conflict,true);assert.equal(result.contentVerified,false);assert.match(result.error,/Integrated bytes differ/);
+    assert.equal(fs.readFileSync(path.join(writers[1].executionPath,'second.txt'),'utf8'),'accepted first fixture\n');
+    assert.equal(fs.readFileSync(path.join(result.path,'second.txt'),'utf8'),'accepted first fixture\r\n');
   }finally{await f.runtime.close();}
 });
 

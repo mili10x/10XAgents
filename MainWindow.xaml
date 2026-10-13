@@ -10,6 +10,7 @@
         WindowStartupLocation="CenterScreen"
         Background="#111214">
     <Grid Background="#111214">
-        <wv2:WebView2 x:Name="MainWebView" DefaultBackgroundColor="#111214" />
+        <wv2:WebView2CompositionControl x:Name="MainWebView" DefaultBackgroundColor="#111214" />
+        <TextBlock x:Name="StartupError" Visibility="Collapsed" Foreground="#eeeeee" Margin="32" FontSize="16" FontFamily="Tahoma" TextWrapping="Wrap" FlowDirection="RightToLeft" />
     </Grid>
 </Window>

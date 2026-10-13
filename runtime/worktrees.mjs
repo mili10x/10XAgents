@@ -35,7 +35,7 @@ export class WorktreeManager {
   }
   async git(cwd, args, extra = {}) {
     try {
-      const result = await execute('git', ['-c','core.fsmonitor=false','-c',`safe.directory=${path.resolve(cwd)}`,'-c',`core.hooksPath=${path.join(this.state,'empty-hooks')}`,'-C',cwd,...args], {
+      const result = await execute('git', ['-c','core.fsmonitor=false','-c','core.autocrlf=false','-c',`safe.directory=${path.resolve(cwd).replaceAll('\\','/')}`,'-c',`core.hooksPath=${path.join(this.state,'empty-hooks')}`,'-C',cwd,...args], {
         windowsHide:true, maxBuffer:32*1024*1024, timeout:60000, ...extra,
         env:{...process.env,...extra.env},
       });

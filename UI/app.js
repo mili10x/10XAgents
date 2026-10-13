@@ -132,7 +132,17 @@
     return `<div class="data-scroll"><table class="data-table accounts-table"><thead><tr><th>حساب</th><th>سرویس</th><th>ورود ثبت‌شده</th><th>تسک فعال</th></tr></thead><tbody>${state.accounts.map(a => `<tr><td><span class="table-owner">${avatar(a.id)}<span><strong>${esc(a.name || a.id)}</strong><small dir="ltr">${esc(a.email || a.id)}</small></span></span></td><td dir="ltr">${esc(a.provider || 'نامشخص')}</td><td><span class="state-pill ${a.loggedIn === true ? 'neutral' : 'amber'}">${a.loggedIn === true ? 'ورود موجود' : a.loggedIn === false ? 'بدون ورود' : 'نامشخص'}</span></td><td>${n(state.tasks.filter(t => owner(t) === a.id && ['running','preparing'].includes(t.status)).length)}</td></tr>`).join('')}</tbody></table></div>`;
   }
   function overviewView() {
-    return `${head('داشبورد', 'پروژه‌ها، کارها و حساب‌های خوانده‌شده از محیط واقعی', btn('پروژه جدید', 'new-project', 'plus', 'primary', disabled('create_project')))}${runtimeErrors()}<div class="overview-stack">${section('پروژه‌ها', state.projects.length, projectTable())}${section('همهٔ تسک‌ها', state.tasks.length, taskTable(state.tasks))}${section('حساب‌ها', state.accounts.length, accountTable(), '<a class="btn small" href="/legacy">مدیریت حساب‌ها</a>')}</div><p class="source-note">ورود حساب، سلامت اجرای مدل یا سهمیهٔ باقی‌مانده را ثابت نمی‌کند. پروژه‌ها و بازبینی‌ها در سرور ذخیره می‌شوند.</p>`;
+    const workers = state.tasks.filter(t => t.roleId !== 'cos');
+    const active = state.tasks.filter(t => ['running','preparing'].includes(t.status));
+    const waiting = workers.filter(t => t.status === 'response_ready' && !accepted(t));
+    const blocked = workers.filter(t => ['failed','blocked','unknown_delivery','rejected'].includes(t.status) || t.error);
+    const done = workers.filter(accepted);
+    const rank = t => ['running','preparing'].includes(t.status) ? 0 : ['failed','blocked','unknown_delivery','rejected'].includes(t.status) ? 1 : t.status === 'response_ready' ? 2 : 3;
+    const queue = [...state.tasks].filter(t => !accepted(t)).sort((a,b) => rank(a)-rank(b) || Date.parse(b.updatedAt)-Date.parse(a.updatedAt)).slice(0,4);
+    const metrics = [[state.projects.length,'پروژه'],[state.accounts.length,'حساب'],[active.length,'در اجرا'],[waiting.length,'بازبینی'],[blocked.length,'نیازمند اقدام'],[done.length,'پذیرفته']];
+    const summary = `<div class="system-summary">${metrics.map(([value,label]) => `<div><span class="summary-value">${n(value)}</span><span>${label}</span></div>`).join('')}</div>`;
+    const queueBody = taskTable(queue) + `<p class="queue-footer">${n(queue.length)} از ${n(state.tasks.filter(t=>!accepted(t)).length)} کار؛ برای فهرست کامل، تب پروژه را باز کنید.</p>`;
+    return `${head('داشبورد','دید یکپارچه به پروژه‌ها، صف کار و حساب‌های واقعی',btn('پروژه جدید','new-project','plus','primary',disabled('create_project')))}${runtimeErrors()}${summary}<div class="system-compact">${section('ارکستریشن پروژه‌ها',state.projects.length,projectTable())}<div class="system-glance-grid">${section('صف کار',state.tasks.filter(t=>!accepted(t)).length,queueBody)}${section('حساب‌ها',state.accounts.length,accountTable(),'<a class="btn small" href="/legacy">مدیریت حساب‌ها</a>')}</div></div><p class="source-note">پایان پاسخ از پذیرش خروجی جداست. ورود ذخیره‌شده، سلامت مدل یا سهمیه را ثابت نمی‌کند.</p>`;
   }
   function projectsView() { return head('پروژه‌ها', 'هر پروژه تب، طرح و سابقهٔ مستقل دارد.', btn('پروژه جدید','new-project','plus','primary',disabled('create_project'))) + section('پروژه‌های ثبت‌شده',state.projects.length,projectTable()); }
   function accountsView() { return head('حساب‌های واقعی', 'خوانده‌شده از موتور نصب‌شده؛ ورود با سلامت و سهمیه متفاوت است.', '<a class="btn primary" href="/legacy">مدیریت در MultiSpace</a>') + runtimeErrors() + section('حساب‌ها',state.accounts.length,accountTable()) + '<p class="source-note">بازکردن این صفحه هیچ حساب یا مدل را اجرا نمی‌کند. عملیات ورود، راه‌اندازی و توقف حساب در مدیریت MultiSpace انجام می‌شود.</p>'; }
@@ -183,9 +193,16 @@
     const events = state.events.filter(e => e.projectId === p.id || tasksFor(p).some(t => t.id === e.taskId));
     return section('رویدادهای ثبت‌شده',events.length,events.length ? `<div class="events-list">${events.map(e => `<article class="event-row"><span class="event-marker ${e.kind === 'error' ? 'error' : ''}">${ico('activity')}</span><div><strong>${esc(e.message)}</strong><small>${esc(e.kind)}${e.taskId ? ' · ' + esc(e.taskId) : ''} · ${date(e.at)}</small></div></article>`).join('')}</div>` : empty('رویدادی برای این پروژه ثبت نشده است.'));
   }
-  function gitView(p) {
+  function gitStateView(p) {
     const cached = gitCache.get(p.id), g = cached?.data;
     return `${head('Git و ادغام خصوصی','این عملیات روی خروجی‌های پذیرفته‌شده و ورک‌تری جدا انجام می‌شود.',btn('خواندن وضعیت Git','git-status','refresh','',disabled('git_status'),`data-project-id="${esc(p.id)}"`))}<section class="overview-section git-panel">${g ? `<p class="source-note">زمان خواندن: ${date(cached.at)}؛ برای وضعیت جدید دوباره بخوانید.</p>${g.error ? `<p class="error">${esc(g.error)}</p>` : ''}<dl class="meta-list"><dt>ریشهٔ Git</dt><dd>${g.isGit ? 'تأییدشده' : 'تأیید نشده'}</dd><dt>شاخه</dt><dd dir="ltr">${esc(g.branch || '—')}</dd><dt>HEAD</dt><dd dir="ltr">${esc(g.head || '—')}</dd><dt>تغییر محلی</dt><dd>${typeof g.dirty === 'boolean' ? g.dirty ? 'دارد' : 'ندارد' : esc(g.dirty || 'نامشخص')}</dd></dl><details><summary>ورک‌تری‌ها (${n(arr(g.worktrees).length)})</summary><pre class="response-box">${esc(JSON.stringify(g.worktrees || [],null,2))}</pre></details>` : '<p>وضعیت Git هنوز خوانده نشده است.</p>'}</section><section class="overview-section git-panel"><h2>ادغام در محیط خصوصی</h2><p>سرور تطابق دقیق commit و digest پذیرفته‌شده را بررسی می‌کند. مسیر اصلی پروژه حفظ می‌شود. خروجی ادغام به بررسی معیارهای تحویل نیاز دارد.</p>${btn('ادغام خروجی‌های پذیرفته‌شده','integrate','code','primary',disabled('integrate') || !tasksFor(p).some(accepted),`data-project-id="${esc(p.id)}"`)}</section>`;
+  }
+  function gitView(p) {
+    return gitStateView(p) + (p.integration ? `<section class="overview-section git-panel"><h2>آخرین ادغام ثبت‌شده</h2>${integrationView(p.integration)}</section>` : '');
+  }
+  function integrationView(data) {
+    if (!data) return '';
+    return `${data.error ? `<p class="error">${esc(data.error)}</p>` : ''}<dl class="meta-list"><dt>مسیر</dt><dd dir="ltr">${esc(data.path || 'ثبت نشده')}</dd><dt>شاخه</dt><dd dir="ltr">${esc(data.branch || '—')}</dd><dt>HEAD</dt><dd dir="ltr">${esc(data.head || '—')}</dd><dt>تطابق بایت‌های پذیرفته‌شده</dt><dd>${data.contentVerified === true ? 'بررسی شد' : data.contentVerified === false ? 'ناموفق' : 'بررسی ثبت نشده'}</dd></dl><p class="source-note">این خروجی خصوصی به بررسی معیارهای پذیرش نیاز دارد و برای انتشار تأیید نشده است.</p>`;
   }
   function githubView() {
     return `${head('مخزن‌های GitHub','فهرست فقط با GitHub CLI و ورود موجود، به‌صورت زنده خوانده می‌شود.',btn('خواندن زنده','github-read','refresh','primary',disabled('github_repos')))}${github.status === 'unread' ? '<p class="source-note">هنوز در این نشست خواندن زنده انجام نشده است. URL مخزن را می‌توانید هنگام ایجاد پروژه دستی وارد کنید.</p>' : github.error ? `<div class="connection-alert" role="alert">${esc(github.error)}</div>` : `<p class="source-note">خواندن در ${date(github.readAt)} ${github.login ? ' · ' + esc(github.login) : ''}. این خواندن، مجوز انتشار یا امکان نوشتن را ثابت نمی‌کند.</p>`}
@@ -339,7 +356,7 @@
         if(data?.supported===false||data?.stopped===false)showModal('توقف تأیید نشده',`<p class="error">${esc(data.error || data.message || 'پردازش قابل کنترل نبود؛ توقف تأیید نشد.')}</p><p class="source-note">وضعیت تسک را بررسی کنید. ارسال دوباره یا ادعای توقف انجام نمی‌شود.</p>`,btn('بستن','close','close'));
         else{closeModal();toast('نتیجهٔ درخواست توقف را در وضعیت تسک بررسی کنید.');}
       });
-      else if(a==='integrate')await formAction('integrate',{projectId:pid},data=>showModal('نتیجهٔ ادغام خصوصی',`${data?.conflict?'<p class="error">تعارض ادغام ثبت شد؛ بررسی و حل لازم است.</p>':'<p>پاسخ عملیات ادغام دریافت شد.</p>'}<dl class="meta-list"><dt>مسیر</dt><dd dir="ltr">${esc(data?.path || 'ثبت نشده')}</dd><dt>شاخه</dt><dd dir="ltr">${esc(data?.branch || '—')}</dd><dt>HEAD</dt><dd dir="ltr">${esc(data?.head || '—')}</dd></dl><p class="source-note">این خروجی خصوصی هنوز به بررسی معیارهای پذیرش نیاز دارد و برای انتشار تأیید نشده است.</p>`,btn('بستن','close','close')));
+      else if(a==='integrate')await formAction('integrate',{projectId:pid},data=>showModal('نتیجهٔ ادغام خصوصی',integrationView(data),btn('بستن','close','close')));
       return;
     }
     if(action==='accept'||action==='reject'){

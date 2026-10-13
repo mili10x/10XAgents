@@ -394,13 +394,16 @@ export class MultiSpaceUnifyEngine {
       const assistantMessages = [];
       let errorText = null;
 
+      const gitScopeCount=Number(process.env.GIT_CONFIG_COUNT||0);
+      const gitScopeEnv={GIT_CONFIG_COUNT:String(gitScopeCount+2),[`GIT_CONFIG_KEY_${gitScopeCount}`]:"safe.directory",[`GIT_CONFIG_VALUE_${gitScopeCount}`]:path.resolve(workDir).replaceAll("\\","/"),[`GIT_CONFIG_KEY_${gitScopeCount+1}`]:"core.autocrlf",[`GIT_CONFIG_VALUE_${gitScopeCount+1}`]:"false"};
       const child = this.spawnProcess(codexExe, args, {
         cwd: workDir,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env,
-          CODEX_HOME: paths.codexHome
+          CODEX_HOME: paths.codexHome,
+          ...gitScopeEnv
         }
       });
       this.children.set(taskId, child);

@@ -48,10 +48,15 @@ namespace TenXMultiSpace
             Closing+=MainWindow_Closing;
         }
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr handle,int command);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr handle);
         private async void MainWindow_Loaded(object sender,RoutedEventArgs e)
         {
             try
             {
+                var hwnd=new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
+                ShowWindow(hwnd,1);SetForegroundWindow(hwnd);WindowState=WindowState.Normal;Activate();
+                File.AppendAllText(_startupLog,"Native window ready "+hwnd+Environment.NewLine);
                 var node=Path.Combine(AppContext.BaseDirectory,"runtime","node.exe");
                 if(!File.Exists(node)) node="node";
                 var launch=Path.Combine(_dataRoot,$"host-launch-{Environment.ProcessId}.json");
@@ -101,7 +106,9 @@ namespace TenXMultiSpace
             catch(Exception ex)
             {
                 File.AppendAllText(_startupLog,"Startup failed: "+ex+Environment.NewLine);
-                MainWebView.NavigateToString("<html lang='fa' dir='rtl'><body style='background:#111214;color:#eee;font:16px Tahoma;padding:40px'><h2>10XAgents</h2><p>برنامه شروع نشد. خطا و مسیر بررسی:</p><pre style='white-space:pre-wrap'>"+System.Net.WebUtility.HtmlEncode(ex.Message)+"</pre><p>"+System.Net.WebUtility.HtmlEncode(_startupLog)+"</p></body></html>");
+                MainWebView.Visibility=Visibility.Collapsed;
+                StartupError.Text="10XAgents شروع نشد."+Environment.NewLine+ex.Message+Environment.NewLine+_startupLog;
+                StartupError.Visibility=Visibility.Visible;
             }
         }
         private bool TrustedSource(string value)=>Uri.TryCreate(value,UriKind.Absolute,out var uri)&&uri.Scheme=="http"&&uri.Host=="127.0.0.1"&&uri.Port==_runtimePort;
