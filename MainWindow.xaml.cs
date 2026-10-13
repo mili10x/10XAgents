@@ -86,6 +86,8 @@ namespace TenXMultiSpace
                 {
                     if(!a.IsSuccess){File.AppendAllText(_startupLog,"Navigation failed: "+a.WebErrorStatus+Environment.NewLine);return;}
                     File.AppendAllText(_startupLog,"Navigation ready 10XAgents "+DateTimeOffset.UtcNow.ToString("O")+Environment.NewLine);
+                    if(TrustedSource(web.Source)&&new Uri(web.Source).AbsolutePath=="/legacy")
+                        await web.ExecuteScriptAsync("if(!document.getElementById('tenx-return')){const b=document.createElement('a');b.id='tenx-return';b.href='/';b.textContent='بازگشت به 10XAgents';b.style.cssText='position:fixed;bottom:16px;left:16px;z-index:99999;background:#dea278;color:#111214;padding:12px 20px;border-radius:8px;font:14px Tahoma;text-decoration:none';document.body.appendChild(b);}");
                     var capture=Environment.GetEnvironmentVariable("TENX_CAPTURE_PATH");
                     if(!string.IsNullOrWhiteSpace(capture))
                     {
