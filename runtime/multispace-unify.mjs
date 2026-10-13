@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
-import { WorktreeManager } from 'file:///C:/Codex/skills/10x-agent-worktrees/scripts/worktrees.mjs';
+import { WorktreeManager } from './worktrees.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
@@ -13,10 +13,10 @@ import readline from 'node:readline';
 
 const execFileAsync = promisify(execFile);
 
-const STORAGE_ROOT = 'E:\\project-library-v1\\projects\\21-10X-MultiSpace';
+const STORAGE_ROOT = process.env.TENX_MULTISPACE_ROOT || 'E:\\project-library-v1\\projects\\21-10X-MultiSpace';
 const PROFILES_JSON = path.join(STORAGE_ROOT, 'profiles.json');
 const PROFILES_DIR = path.join(STORAGE_ROOT, 'profiles');
-const STATE_DB_PATH = path.join(STORAGE_ROOT, 'unify-state.db');
+const STATE_DB_PATH = path.join(process.env.TENX_AGENTS_DATA_ROOT || path.join(process.env.LOCALAPPDATA || os.homedir(), '10XAgents'), 'dispatch.db');
 const DEFAULT_PROJECT = 'E:\\project-library-v1\\projects';
 
 function ensureDb(dbPath = STATE_DB_PATH) {
@@ -25,6 +25,7 @@ function ensureDb(dbPath = STATE_DB_PATH) {
   db.exec(`
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS worktree_requests(task_id TEXT PRIMARY KEY, signature TEXT NOT NULL, isolation TEXT);
+    CREATE TABLE IF NOT EXISTS unify_events(event_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL, message TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS unify_tasks (
       task_id TEXT PRIMARY KEY,
       profile_id TEXT NOT NULL,
@@ -40,12 +41,14 @@ function ensureDb(dbPath = STATE_DB_PATH) {
       updated_at TEXT NOT NULL
     );
   `);
+  if (!db.prepare('PRAGMA table_info(unify_tasks)').all().some(c=>c.name==='final_response_text')) db.exec('ALTER TABLE unify_tasks ADD COLUMN final_response_text TEXT');
   return db;
 }
 
-function loadProfiles() {
-  if (!fs.existsSync(PROFILES_JSON)) return [];
-  const raw = fs.readFileSync(PROFILES_JSON, 'utf8').replace(/^\uFEFF/, '');
+function loadProfiles(root = STORAGE_ROOT) {
+  const file = path.join(root, 'profiles.json');
+  if (!fs.existsSync(file)) return [];
+  const raw = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
   return JSON.parse(raw);
 }
 
@@ -100,13 +103,23 @@ function decodeJwtEmail(idToken) {
 }
 
 export class MultiSpaceUnifyEngine {
-  constructor({stateDbPath = STATE_DB_PATH, worktrees = new WorktreeManager()} = {}) {
+  constructor({stateDbPath = STATE_DB_PATH, storageRoot = STORAGE_ROOT, worktrees = new WorktreeManager(), spawnProcess = spawn, stopProcess } = {}) {
     this.worktrees = worktrees;
+    this.storageRoot = storageRoot;
+    this.runtimeRoot = path.dirname(stateDbPath);
+    this.spawnProcess = spawnProcess;
+    this.children = new Map();
+    this.daemons = new Set();
+    this.cancelled = new Set();
+    this.stopProcess = stopProcess || (async child => {
+      if (process.platform === 'win32') await execFileAsync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {windowsHide:true, timeout:5000});
+      else child.kill('SIGTERM');
+    });
     this.db = ensureDb(stateDbPath);
   }
 
   getProfile(profileId) {
-    const profiles = loadProfiles();
+    const profiles = loadProfiles(this.storageRoot);
     const found = profiles.find(p => p.id === profileId);
     if (!found) {
       throw new Error(`پروفایل «${profileId}» یافت نشد. ابتدا لیست اکانت‌ها را با multispace_list_accounts بررسی کنید.`);
@@ -115,7 +128,8 @@ export class MultiSpaceUnifyEngine {
   }
 
   getProfilePaths(profile) {
-    const root = path.join(PROFILES_DIR, profile.id);
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(profile.id)) throw new Error('Invalid profile ID');
+    const root = path.join(this.storageRoot, 'profiles', profile.id);
     const home = path.join(root, 'home');
     const appdata = path.join(root, 'appdata');
     return {
@@ -126,7 +140,7 @@ export class MultiSpaceUnifyEngine {
       geminiDir: path.join(home, '.gemini'),
       agyDir: path.join(home, '.gemini', profile.appKind === 'antigravity-ide' ? 'antigravity-ide' : 'antigravity'),
       agyAppData: path.join(appdata, profile.appKind === 'antigravity-ide' ? 'Antigravity IDE' : 'Antigravity'),
-      endpointFile: path.join(root, 'ls-endpoint.json')
+      endpointFile: path.join(this.runtimeRoot, 'endpoints', profile.id + '.json')
     };
   }
 
@@ -165,7 +179,7 @@ export class MultiSpaceUnifyEngine {
   }
 
   listAccounts() {
-    const profiles = loadProfiles();
+    const profiles = loadProfiles(this.storageRoot);
     return profiles.map(p => {
       const auth = this.inspectProfileAuth(p);
       return {
@@ -185,6 +199,7 @@ export class MultiSpaceUnifyEngine {
    */
   async ensureAntigravityEndpoint(profile) {
     const paths = this.getProfilePaths(profile);
+    fs.mkdirSync(path.dirname(paths.endpointFile), {recursive:true});
 
     // 1. Check cached endpoint file if still healthy
     if (fs.existsSync(paths.endpointFile)) {
@@ -223,12 +238,12 @@ export class MultiSpaceUnifyEngine {
     // 3. Spawn a dedicated background standalone language_server daemon for this isolated profile
     const lsBinary = resolveAntigravityLsBinary();
     const csrfToken = `10x-ms-${profile.id}-${randomUUID()}`;
-    const daemonLogDir = path.join(paths.agyAppData, 'logs');
+    const daemonLogDir = path.join(this.runtimeRoot, 'daemon-logs', profile.id);
     fs.mkdirSync(daemonLogDir, { recursive: true });
     const daemonLogFile = path.join(daemonLogDir, 'unify-daemon.log');
     const outFd = fs.openSync(daemonLogFile, 'w');
 
-    const child = spawn(lsBinary, [
+    const child = this.spawnProcess(lsBinary, [
       '--standalone',
       '--override_ide_name', 'antigravity',
       '--subclient_type', 'hub',
@@ -251,6 +266,9 @@ export class MultiSpaceUnifyEngine {
       }
     });
     child.unref();
+    this.daemons.add(child);
+    child.once('close', () => this.daemons.delete(child));
+    child.once('error', () => this.daemons.delete(child));
     try { fs.closeSync(outFd); } catch {}
 
     // Wait up to 8 seconds for HTTP port in daemonLogFile
@@ -327,7 +345,7 @@ export class MultiSpaceUnifyEngine {
   /**
    * Send a task/message to an isolated profile (Codex or Antigravity)
    */
-  async sendTask({ profileId, projectPath, message, threadId = null, title = null, waitForResponse = true, timeoutMs = 90_000, requestId, runId, taskMode }) {
+  async sendTask({ profileId, projectPath, message, threadId = null, title = null, waitForResponse = true, timeoutMs = 90_000, requestId, runId, taskMode = 'isolated-write' }) {
     if(typeof message!=='string'||!message.trim()||message.length>24000)throw new Error('A scoped task message is required (maximum 24000 characters)');
     const profile = this.getProfile(profileId);
     if (!this.inspectProfileAuth(profile).loggedIn) throw new Error('Selected profile is not authenticated');
@@ -348,6 +366,7 @@ export class MultiSpaceUnifyEngine {
     let isolation;
     try {
       isolation=await this.worktrees.prepareAssignment({projectPath:sourceProjectPath,runId,assignmentId:taskId,owner:profileId,taskMode,threadId});
+      if (taskMode !== 'read-only' && (!isolation?.assignmentId || path.resolve(isolation.worktreePath).toLowerCase() === path.resolve(sourceProjectPath).toLowerCase())) throw new Error('Isolated write assignment required; source dispatch denied');
       const workDir=isolation?.worktreePath||sourceProjectPath;
       this.db.prepare('UPDATE worktree_requests SET isolation=? WHERE task_id=?').run(isolation?JSON.stringify(isolation):null,taskId);
       this.db.prepare("UPDATE unify_tasks SET project_path=?,status='running' WHERE task_id=?").run(workDir,taskId);
@@ -375,7 +394,7 @@ export class MultiSpaceUnifyEngine {
       const assistantMessages = [];
       let errorText = null;
 
-      const child = spawn(codexExe, args, {
+      const child = this.spawnProcess(codexExe, args, {
         cwd: workDir,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -384,12 +403,18 @@ export class MultiSpaceUnifyEngine {
           CODEX_HOME: paths.codexHome
         }
       });
+      this.children.set(taskId, child);
 
       const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
       rl.on('line', (line) => {
         if (!line.trim().startsWith('{')) return;
         try {
           const evt = JSON.parse(line);
+          if (['item.started','item.completed'].includes(evt.type) && ['command_execution','file_change','mcp_tool_call','web_search','reasoning'].includes(evt.item?.type)) {
+            const kind=evt.item.type;
+            const summary=kind==='command_execution'?`Command ${evt.type==='item.started'?'started':'completed'}${Number.isInteger(evt.item.exit_code)?'; exit '+evt.item.exit_code:''}`:kind==='file_change'?`File changes reported (${Array.isArray(evt.item.changes)?evt.item.changes.length:'unspecified'} files)`:`${kind} ${evt.type==='item.started'?'started':'completed'}`;
+            this.db.prepare('INSERT OR IGNORE INTO unify_events VALUES (?,?,?,?,?)').run(`${taskId}:${evt.item.id||randomUUID()}:${evt.type}`,taskId,new Date().toISOString(),kind,summary);
+          }
           if (evt.type === 'thread.started' && evt.thread_id) {
             this.worktrees.bindThread(isolation,evt.thread_id);
             resolvedThreadId = evt.thread_id;
@@ -398,8 +423,8 @@ export class MultiSpaceUnifyEngine {
           } else if (evt.type === 'item.completed' && evt.item?.type === 'agent_message' && evt.item?.text) {
             assistantMessages.push(evt.item.text);
             const combined = assistantMessages.join('\n\n');
-            this.db.prepare(`UPDATE unify_tasks SET response_text = ?, updated_at = ? WHERE task_id = ?`)
-              .run(combined, new Date().toISOString(), taskId);
+            this.db.prepare(`UPDATE unify_tasks SET response_text = ?, final_response_text = ?, updated_at = ? WHERE task_id = ?`)
+              .run(combined, evt.item.text, new Date().toISOString(), taskId);
           }
         } catch {}
       });
@@ -408,16 +433,18 @@ export class MultiSpaceUnifyEngine {
       child.stderr.on('data', d => { stderrBuf += d.toString(); });
 
       child.once('error', error => {
+        this.children.delete(taskId);
         if(!this.db.isOpen){resolve({taskId,status:'unknown_delivery',error:error.message});return;}
         this.db.prepare("UPDATE unify_tasks SET status='failed',error_text=?,updated_at=? WHERE task_id=?").run(error.message,new Date().toISOString(),taskId);
         resolve(this.getTaskStatus(taskId));
       });
       child.on('close', (code) => {
+        this.children.delete(taskId);
         // Closing a caller's connection must not crash a still-running worker.
         // Its native, correlated completion can be recovered by a new connection.
         if(!this.db.isOpen){resolve({taskId,status:'unknown_delivery'});return;}
         const finalResponse = assistantMessages.join('\n\n').trim();
-        const status = finalResponse ? 'response_ready' : (code === 0 ? 'response_ready' : 'failed');
+        const status = this.cancelled.has(taskId) ? 'cancelled' : (code === 0 && finalResponse ? 'response_ready' : 'failed');
         if (status === 'failed') {
           errorText = stderrBuf.slice(-800) || `Codex exited with code ${code}`;
         }
@@ -543,22 +570,22 @@ export class MultiSpaceUnifyEngine {
         }
       }
 
-      const isIdle = summary ? /IDLE/.test(summary.status || '') : true;
+      const isIdle = !!summary && /IDLE/.test(summary.status || '');
       const combined = assistantTexts.join('\n\n').trim();
-      let newStatus = 'running';
+      let newStatus = summary ? 'running' : 'unknown_delivery';
+      if (!summary) errorMsg = 'Antigravity trajectory summary unavailable; completion is unproven';
       if (errorMsg && isIdle) {
         newStatus = 'failed';
       } else if (combined && isIdle) {
         newStatus = 'response_ready';
       }
 
-      this.db.prepare(`
-        UPDATE unify_tasks
-        SET status = ?, response_text = ?, error_text = ?, updated_at = ?
-        WHERE task_id = ?
-      `).run(newStatus, combined || null, errorMsg, new Date().toISOString(), taskId);
-    } catch {}
-    return this.getTaskStatus(taskId);
+      const previous=this.db.prepare('SELECT status,response_text,error_text FROM unify_tasks WHERE task_id=?').get(taskId);
+      if(previous.status!==newStatus||(previous.response_text||null)!==(combined||null)||(previous.error_text||null)!==(errorMsg||null))this.db.prepare('UPDATE unify_tasks SET status=?,response_text=?,error_text=?,updated_at=? WHERE task_id=?').run(newStatus,combined||null,errorMsg||null,new Date().toISOString(),taskId);
+    } catch (error) {
+      this.db.prepare("UPDATE unify_tasks SET status='unknown_delivery',error_text=?,updated_at=? WHERE task_id=?").run(error.message,new Date().toISOString(),taskId);
+    }
+    return this._formatTaskRow(this.db.prepare('SELECT * FROM unify_tasks WHERE task_id=?').get(taskId));
   }
 
   refreshCodexTask(row) {
@@ -572,7 +599,7 @@ export class MultiSpaceUnifyEngine {
     if(candidates.length!==1)return;
     const file=candidates[0],size=fs.statSync(file).size,length=Math.min(size,8*1024*1024),buffer=Buffer.alloc(length),fd=fs.openSync(file,'r');
     try{fs.readSync(fd,buffer,0,length,size-length);}finally{fs.closeSync(fd);}
-    let turnId=null,completion=null,currentRoot=null;const matchingTurns=new Set();
+    let turnId=null,completion=null,completionAt=null,currentRoot=null;const matchingTurns=new Set();
     for(const line of buffer.toString('utf8').split('\n')){
       let entry;try{entry=JSON.parse(line);}catch{continue;}
       if(Date.parse(entry.timestamp)<created)continue;
@@ -583,10 +610,10 @@ export class MultiSpaceUnifyEngine {
         const matches=text.includes(`[10X-WORKTREE-REQUEST:${row.task_id}]`) || (!text.includes('[10X-WORKTREE-REQUEST:')&&Date.parse(entry.timestamp)<=created+60000&&text.endsWith(`USER TASK:\n${row.prompt}`));
         if(matches&&currentRoot&&path.resolve(currentRoot).toLowerCase()===path.resolve(row.project_path).toLowerCase()){turnId=p.internal_chat_message_metadata_passthrough?.turn_id||null;if(turnId)matchingTurns.add(turnId);}
       }
-      if(entry.type==='event_msg'&&p.type==='task_complete'&&turnId&&p.turn_id===turnId)completion=p;
+      if(entry.type==='event_msg'&&p.type==='task_complete'&&turnId&&p.turn_id===turnId){completion=p;completionAt=entry.timestamp;}
     }
     if(!completion||matchingTurns.size!==1)return;
-    this.db.prepare("UPDATE unify_tasks SET status='response_ready',response_text=?,error_text=NULL,updated_at=? WHERE task_id=?").run(completion.last_agent_message||'',new Date().toISOString(),row.task_id);
+    this.db.prepare("UPDATE unify_tasks SET status='response_ready',response_text=?,final_response_text=?,error_text=NULL,updated_at=? WHERE task_id=?").run(completion.last_agent_message||'',completion.last_agent_message||'',completionAt||row.updated_at,row.task_id);
   }
 
   async getTaskStatus(taskId) {
@@ -598,7 +625,7 @@ export class MultiSpaceUnifyEngine {
       return this._formatTaskRow(this.db.prepare('SELECT * FROM unify_tasks WHERE task_id=?').get(taskId));
     }
 
-    if (row.status === 'running' && row.app_kind !== 'codex' && row.thread_id) {
+    if (['running','unknown_delivery'].includes(row.status) && row.app_kind !== 'codex' && row.thread_id) {
       const profile = this.getProfile(row.profile_id);
       return await this._readRowAfterRefresh(row, profile);
     }
@@ -625,9 +652,11 @@ export class MultiSpaceUnifyEngine {
       prompt: row.prompt,
       status: row.status,
       response: row.response_text || '',
+      finalResponse: row.final_response_text || null,
       error: row.error_text || null,
       createdAt: row.created_at,
       updatedAt: row.updated_at
+      ,events: this.db.prepare('SELECT event_id AS id,at,kind,message FROM unify_events WHERE task_id=? ORDER BY at DESC LIMIT 60').all(row.task_id).reverse()
     };
   }
 
@@ -636,6 +665,27 @@ export class MultiSpaceUnifyEngine {
       ? this.db.prepare(`SELECT * FROM unify_tasks WHERE profile_id = ? ORDER BY created_at DESC LIMIT ?`).all(profileId, limit)
       : this.db.prepare(`SELECT * FROM unify_tasks ORDER BY created_at DESC LIMIT ?`).all(limit);
     return rows.map(r => this._formatTaskRow(r));
+  }
+
+  async cancelTask(taskId) {
+    const child = this.children.get(taskId);
+    if (!child) return {supported:false,stopped:false,error:'No owned subprocess for this task; remote or recovered execution cannot be claimed stopped'};
+    this.cancelled.add(taskId);
+    const exited = new Promise(resolve => {
+      if (child.exitCode !== null && child.exitCode !== undefined) return resolve(true);
+      child.once('close', () => resolve(true));
+      setTimeout(() => resolve(false), 5500).unref();
+    });
+    try { await this.stopProcess(child); } catch(error) { this.cancelled.delete(taskId); return {supported:true,stopped:false,error:error.message}; }
+    const stopped = await exited;
+    if (!stopped) this.cancelled.delete(taskId);
+    return {supported:true,stopped,error:stopped?null:'Owned subprocess termination was not confirmed'};
+  }
+
+  async close() {
+    await Promise.allSettled([...this.children.keys()].map(id => this.cancelTask(id)));
+    await Promise.allSettled([...this.daemons].map(child => this.stopProcess(child)));
+    if (this.db.isOpen) this.db.close();
   }
 
   async listThreads(profileId, limit = 30) {
