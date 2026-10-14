@@ -92,6 +92,25 @@ export class Orchestrator {
     const imported=this.imported(); return {ok:true,version:'0.1.0',readAt:now(),accounts,roles:this.state.roles,projects:[...this.state.projects,...imported.projects],tasks:[...this.state.tasks,...imported.tasks],events:this.state.events.slice(-300),capabilities:{planning:true,isolatedWrite:true,manualReview:true,privateIntegration:true,cancelOwnedCodex:true,cancelAntigravity:false,githubCli:this.githubCli,githubToken:!!process.env.TENX_GITHUB_TOKEN,legacyAccountManagement:true},errors:[...errors,...imported.errors]};
   }
   action(input) {const result=this.actionTail.then(()=>this.performAction(input));this.actionTail=result.catch(()=>{});return result;}
+  delegateFromConversation(input) {const result=this.actionTail.then(()=>this.applyConversationPlan(input));this.actionTail=result.catch(()=>{});return result;}
+  async applyConversationPlan({projectId,document,sourceConversationId,sourceMessageId}) {
+    demand(!this.closed,'Runtime is shutting down',503);const p=this.project(projectId);
+    demand(typeof sourceConversationId==='string'&&typeof sourceMessageId==='string','Conversation source is required');
+    if(p.plan?.sourceConversationId===sourceConversationId&&p.plan?.sourceMessageId===sourceMessageId)return {projectId:p.id,planVersion:p.plan.version,taskIds:this.state.tasks.filter(t=>t.projectId===p.id&&t.planVersion===p.plan.version&&t.roleId!=='cos').map(t=>t.id),status:p.scheduler?.enabled?'running':'ready'};
+    demand(p.plan?.status!=='generating'&&!this.state.tasks.some(t=>t.projectId===p.id&&t.roleId!=='cos'&&t.planVersion===p.plan?.version&&!['accepted','cancelled','rejected','failed'].includes(t.status)),'Project has an active or unresolved plan; resolve it before a new delegation',409);
+    demand(document&&Object.keys(document).every(k=>['goal','criteria','tasks'].includes(k)),'Invalid delegation document');
+    const goal=text(document.goal,'Delegation goal',6000),criteria=text(document.criteria,'Delegation criteria',6000);
+    demand(Array.isArray(document.tasks)&&document.tasks.length>=1&&document.tasks.length<=8,'Delegation needs 1 to 8 tasks');
+    const selectedRoles=document.tasks.map((t,i)=>({id:'conversation-'+i,profileId:this.account(t.profileId).id}));
+    const candidate={summary:goal.slice(0,3000),tasks:document.tasks.map((t,i)=>{demand(t&&Object.keys(t).every(k=>['id','title','description','profileId','dependsOn','allowedPaths','acceptance'].includes(k)),'Invalid delegation task fields');const {profileId,...fields}=t;return {...fields,roleId:selectedRoles[i].id};})};
+    const valid=validatePlan(candidate,selectedRoles);
+    const identity=await this.worktrees.identity(p.path);demand(identity&&path.resolve(identity.sourceRoot).toLowerCase()===path.resolve(p.path).toLowerCase(),'Conversation auto-run requires the exact existing writable Git project root',409);
+    const version=(p.plan?.version||0)+1,ids=new Map(valid.tasks.map(t=>[t.id,randomUUID()]));
+    const generated=valid.tasks.map((t,i)=>{const account=this.account(selectedRoles[i].profileId);return this.makeTask(p,{id:ids.get(t.id),planVersion:version,planTaskId:t.id,title:t.title,prompt:`${t.description}\nAllowed paths: ${JSON.stringify(t.allowedPaths)}\nAcceptance: ${JSON.stringify(t.acceptance)}\nImplement or review only this scoped task in the owned worktree. Any non-coding/review task must write its declared bounded report artifact. Do not dispatch extra agents, write another checkout, install dependencies, publish, push or merge primary. Report actual checks and limitations; preserve source. Commit only scoped output on the owned branch with hooks disabled.`,profileId:account.id,provider:account.provider,roleId:t.roleId,dependsOn:t.dependsOn.map(id=>ids.get(id)),allowedPaths:t.allowedPaths,acceptance:t.acceptance,status:t.dependsOn.length?'planned':'ready',sourceConversationId,sourceMessageId});});
+    p.goal=goal;p.criteria=criteria;p.updatedAt=now();p.plan={version,approved:true,status:'ready',...valid,sourceConversationId,sourceMessageId};p.run=null;p.scheduler=null;this.state.tasks.push(...generated);this.event({projectId:p.id},'conversation_delegation','Explicit conversation auto-run applied its validated brain document without another CoS turn');this.save();
+    await this.start({projectId:p.id,maxConcurrency:1});
+    return {projectId:p.id,planVersion:version,taskIds:generated.map(t=>t.id),status:'running'};
+  }
   async performAction(input) {
     demand(input&&typeof input.action==='string','Action is required'); demand(!this.closed,'Runtime is shutting down',503);
     switch(input.action) {
