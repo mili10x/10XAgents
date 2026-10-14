@@ -64,19 +64,27 @@ function resolveAntigravityLsBinary() {
   throw new Error('فایل اجرایی موتور Antigravity (language_server) یافت نشد.');
 }
 
-function resolveCodexCliBinary() {
+export function resolveCodexCliBinary() {
+  const exists=file=>{try{return fs.statSync(file).isFile();}catch{return false;}};
+  if(process.env.TENX_CODEX_BINARY){if(exists(process.env.TENX_CODEX_BINARY))return process.env.TENX_CODEX_BINARY;throw new Error('TENX_CODEX_BINARY is unavailable');}
+  for(const dir of (process.env.PATH||'').split(path.delimiter)){
+    const candidate=path.join(dir,process.platform==='win32'?'codex.exe':'codex');
+    if(exists(candidate))return candidate;
+  }
+  const npmRoot=path.join(process.env.APPDATA||path.join(os.homedir(),'AppData','Roaming'),'npm','node_modules','@openai');
+  for(const candidate of [path.join(npmRoot,'codex-win32-x64','vendor','x86_64-pc-windows-msvc','codex','codex.exe'),path.join(npmRoot,'codex','node_modules','@openai','codex-win32-x64','vendor','x86_64-pc-windows-msvc','codex','codex.exe'),path.join(npmRoot,'codex','vendor','x86_64-pc-windows-msvc','codex','codex.exe')])if(exists(candidate))return candidate;
   const winApps = 'C:\\Program Files\\WindowsApps';
   try {
     if (fs.existsSync(winApps)) {
       const dirs = fs.readdirSync(winApps).filter(d => d.startsWith('OpenAI.Codex_')).sort().reverse();
       for (const d of dirs) {
         const candidate = path.join(winApps, d, 'app', 'resources', 'codex.exe');
-        if (fs.existsSync(candidate)) return candidate;
+        if (exists(candidate)) return candidate;
       }
     }
   } catch {}
   const known = 'C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1007.2314.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe';
-  if (fs.existsSync(known)) return known;
+  if (exists(known)) return known;
   return 'codex.exe';
 }
 
@@ -110,6 +118,7 @@ export class MultiSpaceUnifyEngine {
     this.spawnProcess = spawnProcess;
     this.children = new Map();
     this.daemons = new Set();
+    this.appServerConnections = new Set();
     this.cancelled = new Set();
     this.stopProcess = stopProcess || (async child => {
       if (process.platform === 'win32') await execFileAsync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {windowsHide:true, timeout:5000});
@@ -686,6 +695,7 @@ export class MultiSpaceUnifyEngine {
   }
 
   async close() {
+    await Promise.allSettled([...this.appServerConnections].map(connection=>connection.close()));
     await Promise.allSettled([...this.children.keys()].map(id => this.cancelTask(id)));
     await Promise.allSettled([...this.daemons].map(child => this.stopProcess(child)));
     if (this.db.isOpen) this.db.close();
