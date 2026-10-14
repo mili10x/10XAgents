@@ -35,10 +35,10 @@
     if (saved && views[saved.view]) pref.view = saved.view;
     if (typeof saved?.projectId === 'string') pref.projectId = saved.projectId;
     if (typeof saved?.conversationId === 'string') pref.conversationId = saved.conversationId;
-    if (['tasks', 'document', 'team', 'activity', 'git'].includes(saved?.tab)) pref.tab = saved.tab;
+    if (['execution', 'tasks', 'document', 'team', 'activity', 'git'].includes(saved?.tab)) pref.tab = saved.tab;
   } catch {}
   // All operational data comes from the authenticated runtime. Preferences contain no missions or reviews.
-  let state = { accounts: [], roles: [], projects: [], tasks: [], events: [], conversations: [], conversationCapabilities: {}, capabilities: {}, errors: [] };
+  let state = { accounts: [], roles: [], projects: [], tasks: [], events: [], conversations: [], autonomousRuns: [], conversationCapabilities: {}, capabilities: {}, errors: [] };
   let connected = false, loading = true, lastReceivedAt = 0, connectionError = '', actionError = '', pending = '', readBusy = false;
   let menuOpen = false, selectedTaskId = null, taskFilter = 'all', search = '', toastTimer, stateSignature = '';
   const diffCache = new Map(), gitCache = new Map(), nativeRequests = new Map();
@@ -48,10 +48,14 @@
   const modelsByAccount = new Map(), conversationDetails = new Map(), chatDrafts = new Map(), conversationReadFailures = new Map();
   let chatSelection = { profileId: '', model: DEFAULT_MODEL, projectId: null, autoRun: false };
   let chatError = '', chatReading = false, chatSending = false, modelRequest = 0, recording = null, chatPrimed = false;
+  const autonomousReceipts = new Map(), selectedAutonomousRuns = new Map(), autonomousCoordinators = new Map();
+  const AUTO_RECEIPTS_KEY = '10xagents-autonomous-transport-receipts-v1';
+  // Only transport correlation IDs survive a page reload; API state remains the authority for every run.
+  try{for(const entry of arr(JSON.parse(sessionStorage.getItem(AUTO_RECEIPTS_KEY))))if(typeof entry.projectId==='string'&&/^[a-f0-9-]{36}$/i.test(entry.requestId))autonomousReceipts.set(entry.projectId,{requestId:entry.requestId,uncertain:true});}catch{}
   const project = id => state.projects.find(p => p.id === (id || pref.projectId));
   const task = id => state.tasks.find(t => t.id === id);
   const account = id => state.accounts.find(a => a.id === id);
-  const owner = t => t.profileId || state.roles.find(r => r.id === t.roleId)?.profileId || '';
+  const owner = t => t.profileId || autonomousAgentFor(t)?.profileId || state.roles.find(r => r.id === t.roleId)?.profileId || '';
   const accountName = id => account(id)?.name || id || 'بدون تخصیص';
   const tasksFor = p => state.tasks.filter(t => t.projectId === p?.id);
   const current = () => connected && Date.now() - lastReceivedAt < 15000;
@@ -63,6 +67,10 @@
   const disabled = action => !!pending || !current() || !capable(action);
   const accepted = t => !!(t.successVerified && t.review?.accepted && t.artifact?.digest && t.review.artifactDigest === t.artifact.digest);
   const workersFor = p => tasksFor(p).filter(t => t.roleId !== 'cos');
+  const autonomousRunsFor = p => arr(state.autonomousRuns).filter(r=>r.projectId===p?.id).sort((a,b)=>(Date.parse(b.createdAt)||0)-(Date.parse(a.createdAt)||0));
+  function autonomousRunFor(p) {const runs=autonomousRunsFor(p),selected=selectedAutonomousRuns.get(p?.id);return runs.find(r=>r.id===selected)||runs[0]||null;}
+  function autonomousAgentFor(t) {for(const run of arr(state.autonomousRuns).filter(r=>r.projectId===t.projectId)){const agent=arr(run.agents).find(a=>a.id===(t.agentId||t.roleId));if(agent)return agent;}return null;}
+  const taskRoleName = t => autonomousAgentFor(t)?.name || state.roles.find(r=>r.id===t.roleId)?.name || t.roleId || 'نقش ثبت نشده';
   const cancelSupported = t => t.provider === 'codex' ? state.capabilities.cancelOwnedCodex !== false : t.provider === 'antigravity' ? state.capabilities.cancelAntigravity === true : false;
   function status(t) {
     if (t.roleId === 'cos' && t.status === 'response_ready') {
@@ -94,7 +102,7 @@
   }
   function setView(view) { if(view!=='conversations')stopRecording(false);pref.view = view; menuOpen = false; savePref(); render();if(view==='conversations')openChat(); }
   function openProject(id, taskId = null) {
-    if (!project(id)) return;stopRecording(false); pref.projectId = id; pref.view = 'project'; pref.tab = 'tasks'; selectedTaskId = taskId;
+    if (!project(id)) return;stopRecording(false); pref.projectId = id; pref.view = 'project'; pref.tab = !taskId&&(autonomousRunFor(project(id))||autonomousReceipts.has(id))?'execution':'tasks'; selectedTaskId = taskId;
     search = ''; taskFilter = 'all'; menuOpen = false; savePref(); render();
   }
   function connectionNotice() {
@@ -132,7 +140,7 @@
     if (!state.projects.length) return empty('هنوز پروژه‌ای ثبت نشده است. پروژه را با مسیر Git، هدف و معیار تحویل بسازید.');
     return `<div class="data-scroll"><table class="data-table projects-table"><thead><tr><th>پروژه / مسیر</th><th>طرح</th><th>تسک</th><th>اجرا</th><th>بازبینی</th><th>پذیرش</th></tr></thead><tbody>${state.projects.map(p => {
       const ts = workersFor(p);
-      return `<tr><td><button type="button" class="cell-link" data-project="${esc(p.id)}">${ico('folder')}<span><strong dir="auto">${esc(p.name)}</strong><small class="code-label">${esc(p.path)}</small></span></button></td><td>${esc(planLabel(p.plan))}</td><td>${n(ts.length)}</td><td class="running">${n(ts.filter(t => ['running','preparing'].includes(t.status)).length)}</td><td class="review">${n(ts.filter(t => t.status === 'response_ready' && !accepted(t)).length)}</td><td class="green">${n(ts.filter(accepted).length)}</td></tr>`;
+      return `<tr><td><button type="button" class="cell-link" data-project="${esc(p.id)}">${ico('folder')}<span><strong dir="auto">${esc(p.name)}</strong><small class="code-label">${esc(p.path)}</small></span></button></td><td>${esc(autonomousRunFor(p)?autonomousStatus(autonomousRunFor(p).status).label:planLabel(p.plan))}</td><td>${n(ts.length)}</td><td class="running">${n(ts.filter(t => ['running','preparing'].includes(t.status)).length)}</td><td class="review">${n(ts.filter(t => t.status === 'response_ready' && !accepted(t)).length)}</td><td class="green">${n(ts.filter(accepted).length)}</td></tr>`;
     }).join('')}</tbody></table></div>`;
   }
   function taskTable(tasks, showProject = true) {
@@ -167,11 +175,12 @@
   }
   function projectView(p) {
     const ts = tasksFor(p), active = ts.some(t => ['preparing','running'].includes(t.status));
-    const tabs = [['tasks','تسک‌ها','list'],['document','طرح و هدف','doc'],['team','تیم','agents'],['activity','رویدادها','activity'],['git','Git و ادغام','code']];
+    const run=autonomousRunFor(p),receipt=autonomousReceipts.get(p.id),hasReceipt=!!run||!!receipt;
+    const tabs = [['execution','اجرا و خروجی‌ها','spark'],['tasks','تسک‌ها','list'],['document','طرح و هدف','doc'],['team','تیم','agents'],['activity','رویدادها','activity'],['git','Git و ادغام','code']];
     return `<div class="project-tabs" role="tablist" aria-label="پروژه‌ها">${state.projects.map(x => `<button type="button" role="tab" aria-selected="${x.id === p.id}" class="project-tab ${x.id === p.id ? 'active' : ''}" data-project="${esc(x.id)}">${ico('folder')}<span dir="auto">${esc(x.name)}</span></button>`).join('')}</div>
-      <div class="workbench-head"><div class="project-identity"><span class="project-icon">${ico('folder')}</span><div><h1 dir="auto">${esc(p.name)}</h1><p class="project-meta code-label">${esc(p.path)}</p></div></div><div class="controls-row">${btn('طرح با CoS','plan','spark','',disabled('plan') || active || !p.goal || !p.criteria,`data-project-id="${esc(p.id)}"`)}${btn('شروع اجرا','start','play','primary',disabled('start') || !p.plan?.approved || active || !arr(p.plan.tasks).length,`data-project-id="${esc(p.id)}"`)}</div></div>
-      <div class="workspace-tabs"><div role="tablist" aria-label="نمای پروژه">${tabs.map(([id,label,icon]) => `<button type="button" class="tab ${pref.tab === id ? 'active' : ''}" role="tab" aria-selected="${pref.tab === id}" data-tab="${id}">${ico(icon)}${label}${id === 'tasks' ? `<span>${n(ts.length)}</span>` : ''}</button>`).join('')}</div><span class="workspace-status">${esc(planLabel(p.plan))}</span></div>
-      <div class="main-scroll project-scroll" role="tabpanel">${pref.tab === 'document' ? documentView(p) : pref.tab === 'team' ? rolesView(p) : pref.tab === 'activity' ? eventsView(p) : pref.tab === 'git' ? gitView(p) : projectTasks(p)}</div>`;
+      <div class="workbench-head"><div class="project-identity"><span class="project-icon">${ico('folder')}</span><div><h1 dir="auto">${esc(p.name)}</h1><p class="project-meta code-label">${esc(p.path)}</p></div></div><div class="controls-row">${btn(hasReceipt?'وضعیت اجرای خودکار':'اجرای خودکار از هدف',hasReceipt?'autonomous-view':'autonomous-run','spark','primary',hasReceipt?false:disabled('autonomous_run')||active||!p.goal||!p.criteria||!defaultCoordinator(p),`data-project-id="${esc(p.id)}"`)}<details class="manual-run-controls"><summary>اجرای دستی</summary><div class="controls-row">${btn('طرح با CoS','plan','spark','',disabled('plan') || active || !p.goal || !p.criteria,`data-project-id="${esc(p.id)}"`)}${btn('شروع اجرا','start','play','',disabled('start') || !p.plan?.approved || active || !arr(p.plan.tasks).length,`data-project-id="${esc(p.id)}"`)}</div></details></div></div>
+      <div class="workspace-tabs"><div role="tablist" aria-label="نمای پروژه">${tabs.map(([id,label,icon]) => `<button type="button" class="tab ${pref.tab === id ? 'active' : ''}" role="tab" aria-selected="${pref.tab === id}" data-tab="${id}">${ico(icon)}${label}${id === 'tasks' ? `<span>${n(ts.length)}</span>` : ''}</button>`).join('')}</div><span class="workspace-status">${esc(run?autonomousStatus(run.status).label:planLabel(p.plan))}</span></div>
+      <div class="main-scroll project-scroll" role="tabpanel">${pref.tab === 'execution' ? autonomousView(p) : pref.tab === 'document' ? documentView(p) : pref.tab === 'team' ? rolesView(p) : pref.tab === 'activity' ? eventsView(p) : pref.tab === 'git' ? gitView(p) : projectTasks(p)}</div>`;
   }
   function projectTasks(p) {
     const all = tasksFor(p), filtered = all.filter(t => (taskFilter === 'all' || status(t).type === taskFilter) && (!search || `${t.title} ${t.id} ${accountName(owner(t))}`.toLowerCase().includes(search.toLowerCase())));
@@ -180,11 +189,12 @@
   }
   function taskDetail(t) {
     const artifact = t.artifact, stop = !t.readOnly && ['preparing','running','unknown_delivery'].includes(t.status);
-    return `<div class="detail-task">${badge(t)}<h2 dir="auto">${esc(t.title)}</h2><p>${esc(accountName(owner(t)))} · ${esc(state.roles.find(r => r.id === t.roleId)?.name || t.roleId || 'نقش ثبت نشده')}</p>${t.readOnly ? '<p class="source-note">سابقهٔ واردشده فقط‌خواندنی است؛ بازبینی آن دفتر اصلی را تغییر نمی‌دهد.</p>' : ''}
+    return `<div class="detail-task">${badge(t)}<h2 dir="auto">${esc(t.title)}</h2><p>${esc(accountName(owner(t)))} · ${esc(taskRoleName(t))}</p>${t.readOnly ? '<p class="source-note">سابقهٔ واردشده فقط‌خواندنی است؛ بازبینی آن دفتر اصلی را تغییر نمی‌دهد.</p>' : ''}
       ${t.error ? `<pre class="response-box response-error">${esc(t.error)}</pre>` : ''}
       <details open><summary>ورودی</summary><pre class="response-box">${esc(t.prompt || 'ورودی ثبت نشده است.')}</pre></details><details ${t.status === 'response_ready' ? 'open' : ''}><summary>پاسخ ثبت‌شده</summary><pre class="response-box">${esc(t.response || 'هنوز پاسخی ثبت نشده است.')}</pre></details>
       <dl class="meta-list"><dt>مسیر اجرا</dt><dd dir="ltr">${esc(t.executionPath || 'ثبت نشده')}</dd><dt>شاخه</dt><dd dir="ltr">${esc(t.branch || '—')}</dd><dt>مبنای Git</dt><dd dir="ltr">${esc(t.baseCommit || '—')}</dd><dt>نسخهٔ طرح</dt><dd>${n(t.planVersion)}</dd><dt>محیط اجرا</dt><dd>${t.workspaceVerified ? 'تأیید ثبت شده' : 'تأیید ثبت نشده'}</dd><dt>وابستگی‌ها</dt><dd>${esc(arr(t.dependsOn).join('، ') || 'بدون وابستگی')}</dd></dl>
       ${artifact ? `<details><summary>خروجی Git و بررسی‌ها</summary>${artifactView(artifact)}</details>` : '<p class="source-note">خروجی Git قابل بازبینی هنوز ثبت نشده است.</p>'}
+      ${t.verification?.kind==='automated-output'?`<details open class="automated-task-evidence"><summary>بررسی خودکار خروجی: ${t.verification.status==='passed'?'پاس‌شده':t.verification.status==='failed'?'ناموفق':'اثبات نشده'}</summary><p class="source-note">این بررسی فنی است؛ پذیرش تخصصی یا دستی ثبت نمی‌کند.</p><dl class="meta-list"><dt>Commit بررسی‌شده</dt><dd dir="ltr">${esc(t.verification.commit || 'ثبت نشده')}</dd><dt>Digest</dt><dd dir="ltr">${esc(t.verification.artifactDigest || 'ثبت نشده')}</dd></dl>${arr(t.verification.checks).map(c=>`<p class="check-evidence">${esc(c.name || '')} · ${esc(c.status || 'نامشخص')}<br>${esc(c.detail || '')}</p>`).join('')}</details>`:''}
       ${t.review ? `<div class="review-record"><strong>${t.review.accepted ? 'پذیرش دستی ثبت‌شده' : 'رد دستی ثبت‌شده'}</strong><p>${esc(t.review.reason)}</p><small>${date(t.review.at)}</small><p class="code-label">${esc(t.review.artifactDigest || 'digest ثبت نشده')}</p>${t.review.accepted && !accepted(t) ? '<p class="error">تأیید با خروجی فعلی تطبیق ندارد؛ نیازمند بررسی است.</p>' : ''}</div>` : ''}
       <div class="controls-row">${t.roleId === 'cos' ? '<button type="button" class="btn" data-tab="document">سند و تأیید طرح</button>' : btn('Diff واقعی','diff','code','',disabled('diff') || !t.baseCommit || !t.executionPath,`data-task-id="${esc(t.id)}"`)}${stop ? btn('درخواست توقف','cancel','close','danger',disabled('cancel') || !cancelSupported(t),`data-task-id="${esc(t.id)}"`) : ''}</div>${stop && !cancelSupported(t) ? '<p class="source-note">توقف این سرویس از این محیط پشتیبانی نمی‌شود. توقف قابل‌تأیید ثبت نشده است.</p>' : ''}
       <p class="source-note">${t.roleId === 'cos' ? 'خروجی برنامه‌ریز در سند پروژه تأیید می‌شود؛ این تسک خروجی نویسنده محسوب نمی‌شود.' : 'آماده‌شدن پاسخ معیار پذیرش نیست. پذیرش فقط پس از بررسی Diff و ثبت دلیل انجام می‌شود.'}</p>${arr(t.events).length ? `<details><summary>فعالیت واقعی تسک</summary>${t.events.map(e=>`<p>${esc(e.message || e.summary || e.kind || '')} · ${date(e.at)}</p>`).join('')}</details>` : ''}</div>`;
@@ -199,7 +209,51 @@
       ${plan ? `${plan.error ? `<pre class="response-box response-error">${esc(plan.error)}</pre>` : ''}<p class="preserve-lines">${esc(plan.summary || 'خلاصه هنوز ثبت نشده است.')}</p><div class="plan-list">${arr(plan.tasks).map(t => `<article class="plan-item"><h3>${esc(t.title)}</h3><p>${esc(t.description)}</p><dl class="meta-list"><dt>نقش</dt><dd>${esc(state.roles.find(r => r.id === t.roleId)?.name || t.roleId)}</dd><dt>وابستگی</dt><dd>${esc(arr(t.dependsOn).join('، ') || 'بدون وابستگی')}</dd><dt>دامنهٔ مجاز</dt><dd class="code-label">${esc(arr(t.allowedPaths).join('\n') || 'ثبت نشده')}</dd></dl><ul class="plain-list">${arr(t.acceptance).map(a => `<li>${esc(a)}</li>`).join('')}</ul></article>`).join('')}</div>${btn(`تأیید نسخه ${n(plan.version)}`,'approve-plan','check','primary',disabled('approve_plan') || plan.approved || !!plan.error || !arr(plan.tasks).length,`data-project-id="${esc(p.id)}" data-version="${esc(plan.version)}"`)}` : '<p class="source-note">طرح ثابت یا تسک ساختگی وجود ندارد. CoS باید طرح را از حساب انتخاب‌شده تولید کند.</p>'}</div>`;
   }
   function rolesView(p = null) {
+    if(p&&(autonomousRunFor(p)||Array.isArray(p.agents)))return head('تیم همین پروژه','نقش‌ها از هدف پروژه انتخاب شده‌اند و به حساب واقعی متصل‌اند.')+autonomousTeam(autonomousRunFor(p)||{projectId:p.id,agents:p.agents,taskIds:tasksFor(p).map(t=>t.id)});
     return `${head(p ? 'تیم پروژه' : 'نقش‌های ایجنت‌ها', 'تخصیص نقش‌ها روی سرور ذخیره می‌شود.', btn('نقش جدید','new-role','plus','primary',disabled('save_roles')))}${state.roles.length ? `<div class="role-list">${state.roles.map(r => `<section class="role-row">${avatar(r.profileId)}<div><h2>${esc(r.name)}</h2><p>${esc(r.description)}</p><small>${esc(accountName(r.profileId))}${p ? ' · ' + n(tasksFor(p).filter(t => t.roleId === r.id).length) + ' تسک' : ''}</small></div>${btn('ویرایش','edit-role','agents','small',disabled('save_roles'),`data-role-id="${esc(r.id)}"`)}</section>`).join('')}</div>` : empty('هنوز نقشی ثبت نشده است. حساب واقعی را به نقش تخصیص دهید.')}`;
+  }
+  function defaultCoordinator(p) {
+    const chosen=autonomousCoordinators.get(p?.id);
+    if(account(chosen)?.provider==='codex')return chosen;
+    return state.accounts.find(a=>a.id==='codex-acc-1'&&a.provider==='codex')?.id || state.accounts.find(a=>a.provider==='codex')?.id || '';
+  }
+  function autonomousStatus(value) {
+    const labels={planning:['انتخاب تیم و برنامه‌ریزی','running'],running:['در حال اجرای کارها','running'],verifying:['بررسی خروجی‌های واقعی','review'],succeeded:['بررسی خودکار تکمیل شد','green'],blocked:['اجرا مسدود شده','error'],uncertain:['دریافت یا نتیجه نامشخص','amber'],cancelled:['لغو ثبت‌شده','neutral']};
+    const pair=labels[value]||[value||'وضعیت ثبت نشده','amber'];return {label:pair[0],type:pair[1]};
+  }
+  function autonomousTeam(run) {
+    const agents=arr(run.agents),ids=new Set(arr(run.taskIds));
+    if(!agents.length)return empty('تیم هنوز از نتیجهٔ واقعی CoS ثبت نشده است.');
+    return `<div class="autonomous-agent-list">${agents.map(a=>{
+      const owned=state.tasks.filter(t=>t.projectId===run.projectId&&ids.has(t.id)&&(t.agentId===a.id||t.roleId===a.id||(!t.agentId&&!t.roleId&&t.profileId===a.profileId)));
+      return `<article class="autonomous-agent"><header>${avatar(a.profileId)}<div><h3>${esc(a.name)}</h3><span>${esc(a.role || 'نقش ثبت نشده')} · ${esc(accountName(a.profileId))}</span></div></header><p>${esc(a.description)}</p><div class="agent-task-status">${owned.length?owned.map(t=>`<button type="button" data-task="${esc(t.id)}"><span>${esc(t.title)}</span><span>${badge(t)}${t.verification?.kind==='automated-output'?`<small class="automatic-task-scope">بررسی خودکار: ${t.verification.status==='passed'?'پاس‌شده':t.verification.status==='failed'?'ناموفق':'اثبات نشده'}</small>`:''}</span></button>`).join(''):'<span class="source-note">تسک اجرایی برای این نقش هنوز ثبت نشده است.</span>'}</div></article>`;
+    }).join('')}</div>`;
+  }
+  function authenticatedOutputUrl(output) {
+    if(typeof output?.url!=='string'||typeof output.taskId!=='string')return '';
+    const match=/^\/api\/outputs\/([A-Za-z0-9_-]+)\/([A-Za-z0-9-]+)$/.exec(output.url);
+    return match&&match[1]===output.taskId&&match[2]===(output.id||output.outputId)?output.url:'';
+  }
+  function outputCard(output,run) {
+    const url=authenticatedOutputUrl(output),agent=arr(run.agents).find(a=>a.id===output.agentId),t=task(output.taskId);
+    return `<article class="autonomous-output"><header><span class="output-symbol">${ico(['report','run-report'].includes(output.kind)?'doc':'code')}</span><div><h3>${esc(output.title || output.filename || 'خروجی ثبت‌شده')}</h3><p>${esc(agent?.name || t&&taskRoleName(t) || output.agentId || 'عامل ثبت نشده')} · ${esc(output.kind || 'نوع ثبت نشده')}</p></div></header><p class="output-filename" dir="ltr">${esc(output.filename || 'نام فایل ثبت نشده')}</p><dl class="meta-list"><dt>Commit</dt><dd dir="ltr">${esc(output.commit || 'ثبت نشده')}</dd><dt>SHA-256</dt><dd dir="ltr">${esc(output.sha256 || 'ثبت نشده')}</dd></dl><div class="output-checks">${arr(output.checks).length?output.checks.map(c=>{const labels={passed:['پاس‌شده','green'],failed:['ناموفق','error'],unproven:['اثبات نشده','amber']},pair=labels[c.status]||[c.status||'نامشخص','amber'];return `<div class="output-check"><div><strong>${esc(c.name || 'بررسی ثبت‌شده')}</strong><span class="state-pill ${pair[1]}">${esc(pair[0])}</span></div><p>${esc(c.detail || 'جزئیات بررسی ثبت نشده است.')}</p></div>`;}).join(''):'<p class="source-note">بررسی قابل استناد برای این خروجی ثبت نشده است.</p>'}</div><footer>${url?`<a class="btn primary" href="${esc(url)}" download="${esc(output.filename || '')}">${ico('doc')}دریافت این خروجی</a>`:'<span class="error">لینک معتبر احراز‌شدهٔ خروجی ثبت نشده است.</span>'}${t?`<button type="button" class="btn small" data-task="${esc(t.id)}">تسک و شواهد</button>`:''}</footer></article>`;
+  }
+  function autonomousView(p) {
+    const runs=autonomousRunsFor(p),run=autonomousRunFor(p),receipt=autonomousReceipts.get(p.id),coordinator=run?.coordinatorProfileId||defaultCoordinator(p);
+    const header=head('اجرای خودکار CoS','تیم از هدف شما انتخاب می‌شود؛ اجرا و بررسی خروجی از مسیر واقعی پروژه انجام می‌شود.',btn(run||receipt?'تازه‌خوانی وضعیت':'شروع از هدف',run||receipt?'autonomous-inspect':'autonomous-run',run||receipt?'refresh':'spark',run||receipt?'':'primary',run||receipt?readBusy:disabled('autonomous_run')||!p.goal||!p.criteria||!coordinator,`data-project-id="${esc(p.id)}"`));
+    const goal=`<details class="autonomous-goal" ${run?'':'open'}><summary>هدف و معیار تحویل</summary><h3>هدف پروژه</h3><p class="preserve-lines">${esc(p.goal || 'هدف ثبت نشده است.')}</p><h3>معیار تحویل</h3><p class="preserve-lines">${esc(typeof p.criteria==='string'?p.criteria:arr(p.criteria).join('\n') || 'معیار ثبت نشده است.')}</p></details>`;
+    if(!run)return `${header}${goal}<section class="overview-section autonomous-panel"><div class="autonomous-coordinator"><div><h2>CoS پروژه</h2><p>${esc(accountName(coordinator))} · <span dir="ltr">${DEFAULT_MODEL=== 'gpt-5.6-sol'?'GPT 5.6 SOL':esc(DEFAULT_MODEL)}</span></p></div><div class="field"><label for="autonomous-coordinator">حساب هماهنگ‌کننده</label><select id="autonomous-coordinator" data-project-id="${esc(p.id)}" ${receipt||pending?'disabled':''}><option value="">انتخاب حساب واقعی</option>${state.accounts.filter(a=>a.provider==='codex').map(a=>`<option value="${esc(a.id)}" ${a.id===coordinator?'selected':''}>${esc(a.name || a.id)}</option>`).join('')}</select></div></div>${receipt?`<div class="autonomous-receipt ${receipt.uncertain?'uncertain':''}" role="status"><strong>${receipt.uncertain?'دریافت درخواست نامشخص است':receipt.pending?'در انتظار رسید سرور':'رسید درخواست ثبت شد؛ وضعیت اجرا هنوز خوانده نشده است'}</strong><p class="code-label">${esc(receipt.requestId)}</p>${receipt.error?`<p class="error">${esc(receipt.error)}</p>`:''}<p>این شناسه حفظ شده است. تازه‌خوانی فقط وضعیت همین درخواست را بررسی می‌کند؛ ارسال دوباره خودکار انجام نمی‌شود.</p></div>`:'<p class="source-note">با فرمان شروع، CoS نقش‌های لازم را از هدف تعیین می‌کند، کارها را در ورک‌تری‌های مستقل می‌فرستد و خروجی‌ها را بررسی می‌کند. افزودن دستی نقش و تأیید دستی طرح، شرط این مسیر نیست. موجودبودن حساب به‌تنهایی سلامت مدل را ثابت نمی‌کند.</p>'}</section>`;
+    const s=autonomousStatus(run.status),selectedTaskIds=new Set(arr(run.taskIds)),missing=arr(run.taskIds).filter(id=>!task(id)),tasks=state.tasks.filter(t=>t.projectId===p.id&&selectedTaskIds.has(t.id));
+    if(receipt?.uncertain&&run.id!==receipt.requestId)return `${header}<div class="autonomous-receipt uncertain" role="alert"><strong>دریافت آخرین فرمان هنوز با شناسهٔ ثبت‌شده تطبیق ندارد.</strong><p class="code-label">${esc(receipt.requestId)}</p><p>درخواست دوباره ارسال نمی‌شود. اجراهای دیگر این پروژه، رسید این فرمان را ثابت نمی‌کنند؛ وضعیت همین شناسه باید روشن شود.</p>${receipt.error?`<p class="error">${esc(receipt.error)}</p>`:''}</div>${goal}`;
+    return `${header}${runs.length>1?`<div class="autonomous-history" role="tablist" aria-label="اجراهای این پروژه">${runs.map(r=>`<button type="button" role="tab" aria-selected="${r.id===run.id}" data-autonomous-run="${esc(r.id)}" data-project-id="${esc(p.id)}" class="${r.id===run.id?'active':''}">${date(r.createdAt)} · ${esc(autonomousStatus(r.status).label)}</button>`).join('')}</div>`:''}<section class="overview-section autonomous-panel"><div class="autonomous-run-head"><div><span class="state-pill ${s.type}">${ico(s.type==='green'?'check':s.type==='error'?'close':'activity')}${esc(s.label)}</span><p>${esc(accountName(run.coordinatorProfileId))} · <span dir="ltr">${esc(run.model)}</span> · ${date(run.updatedAt)}</p></div>${run.conversationId?`<button type="button" class="btn small" data-conversation="${esc(run.conversationId)}">سند و گفتگوی CoS</button>`:''}</div><div class="autonomous-phases" aria-label="مرحلهٔ ثبت‌شدهٔ اجرا">${[['planning','تیم و طرح'],['running','تحویل به عامل‌ها'],['verifying','بررسی خروجی'],['succeeded','بررسی تکمیل‌شده']].map(([id,label])=>`<span class="${run.status===id?'active':''}" ${run.status===id?'aria-current="step"':''}>${ico(id==='succeeded'?'check':id==='verifying'?'code':id==='running'?'agents':'spark')}${label}</span>`).join('')}</div><p class="autonomous-mode">${run.executionMode==='variants'?'نسخه‌های مستقل: هر عامل خروجی جدا دارد؛ خروجی‌ها با یکدیگر ادغام نمی‌شوند.':run.executionMode==='collaborative'?'کار همکارانه با وابستگی‌های ثبت‌شدهٔ طرح.':'نوع همکاری هنوز ثبت نشده است.'}</p>${run.error?`<pre class="response-box response-error">${esc(run.error)}</pre>`:''}${run.status==='succeeded'?'<p class="automated-scope">این وضعیت نتیجهٔ بررسی‌های خودکار ثبت‌شده است. صحت رفتار تخصصی و پذیرش کاربر باید با معیار پروژه سنجیده شود؛ پاسخ مدل و موفقیت Build به‌تنهایی پذیرش کامل نیست.</p>':'<p class="source-note">موفقیت از رسید ارسال یا متن پاسخ عامل نتیجه‌گیری نمی‌شود؛ تحویل، خروجی و بررسی باید ثبت شوند.</p>'}<details class="autonomous-trace"><summary>شناسه و تشخیص‌ها (${n(arr(run.diagnostics).length)})</summary><dl class="meta-list"><dt>شناسهٔ درخواست</dt><dd dir="ltr">${esc(run.id)}</dd></dl>${arr(run.diagnostics).map(d=>`<article><strong>${esc(typeof d==='string'?'تشخیص ثبت‌شده':d.stage||d.kind||'تشخیص ثبت‌شده')}</strong><p>${esc(typeof d==='string'?d:d.message||d.error||d.detail||JSON.stringify(d))}</p>${d.at?`<time>${date(d.at)}</time>`:''}</article>`).join('')}</details></section>${goal}${section('تیم همین پروژه',arr(run.agents).length,autonomousTeam(run))}<div class="autonomous-section">${section('کارهای همین اجرا',tasks.length,taskTable(tasks,false))}${missing.length?`<p class="source-note">وضعیت ${n(missing.length)} شناسهٔ کار هنوز در snapshot تازه نیست: <span dir="ltr">${esc(missing.join(', '))}</span></p>`:''}</div><div class="autonomous-section"><div class="section-heading"><div><h2>خروجی‌های مستقل</h2><p>${n(arr(run.outputs).length)} خروجی واقعی ثبت‌شده؛ هر دریافت به manifest و hash همان خروجی متصل است.</p></div></div>${arr(run.outputs).length?`<div class="autonomous-output-grid">${run.outputs.map(o=>outputCard(o,run)).join('')}</div>`:empty('خروجی قابل دریافت هنوز ثبت نشده است. پاسخ عامل به‌تنهایی خروجی بررسی‌شده محسوب نمی‌شود.')}</div>`;
+  }
+  function saveAutonomousReceipts() {try{sessionStorage.setItem(AUTO_RECEIPTS_KEY,JSON.stringify([...autonomousReceipts].map(([projectId,r])=>({projectId,requestId:r.requestId}))));}catch{}}
+  async function startAutonomous(p) {
+    if(!p||autonomousRunFor(p)||autonomousReceipts.has(p.id)){pref.tab='execution';savePref();render();await refreshState(true);return;}
+    if(!p.goal||!p.criteria||!defaultCoordinator(p))throw new Error('هدف، معیار تحویل و حساب CoS واقعی لازم است.');
+    const receipt={requestId:crypto.randomUUID(),pending:true,uncertain:false,error:''};autonomousReceipts.set(p.id,receipt);saveAutonomousReceipts();pref.tab='execution';savePref();render();
+    try{const data=await requestAction('autonomous_run',{projectId:p.id,requestId:receipt.requestId,coordinatorProfileId:defaultCoordinator(p),model:DEFAULT_MODEL});if(data?.id!==receipt.requestId||data?.projectId!==p.id)throw new Error('رسید اجرا با شناسهٔ درخواست تطبیق ندارد.');receipt.pending=false;await refreshState(true);}
+    catch(e){receipt.pending=false;receipt.uncertain=true;receipt.error=e.message;await refreshState(true);render();}
   }
   function eventsView(p) {
     const events = state.events.filter(e => e.projectId === p.id || tasksFor(p).some(t => t.id === e.taskId));
@@ -210,6 +264,9 @@
     return `${head('Git و ادغام خصوصی','این عملیات روی خروجی‌های پذیرفته‌شده و ورک‌تری جدا انجام می‌شود.',btn('خواندن وضعیت Git','git-status','refresh','',disabled('git_status'),`data-project-id="${esc(p.id)}"`))}<section class="overview-section git-panel">${g ? `<p class="source-note">زمان خواندن: ${date(cached.at)}؛ برای وضعیت جدید دوباره بخوانید.</p>${g.error ? `<p class="error">${esc(g.error)}</p>` : ''}<dl class="meta-list"><dt>ریشهٔ Git</dt><dd>${g.isGit ? 'تأییدشده' : 'تأیید نشده'}</dd><dt>شاخه</dt><dd dir="ltr">${esc(g.branch || '—')}</dd><dt>HEAD</dt><dd dir="ltr">${esc(g.head || '—')}</dd><dt>تغییر محلی</dt><dd>${typeof g.dirty === 'boolean' ? g.dirty ? 'دارد' : 'ندارد' : esc(g.dirty || 'نامشخص')}</dd></dl><details><summary>ورک‌تری‌ها (${n(arr(g.worktrees).length)})</summary><pre class="response-box">${esc(JSON.stringify(g.worktrees || [],null,2))}</pre></details>` : '<p>وضعیت Git هنوز خوانده نشده است.</p>'}</section><section class="overview-section git-panel"><h2>ادغام در محیط خصوصی</h2><p>سرور تطابق دقیق commit و digest پذیرفته‌شده را بررسی می‌کند. مسیر اصلی پروژه حفظ می‌شود. خروجی ادغام به بررسی معیارهای تحویل نیاز دارد.</p>${btn('ادغام خروجی‌های پذیرفته‌شده','integrate','code','primary',disabled('integrate') || !tasksFor(p).some(accepted),`data-project-id="${esc(p.id)}"`)}</section>`;
   }
   function gitView(p) {
+    if(autonomousRunFor(p)?.executionMode==='variants'){
+      const cached=gitCache.get(p.id);return `${head('Git و نسخه‌های مستقل','هر نسخه در شاخه و ورک‌تری خودش نگه داشته می‌شود.',btn('خواندن وضعیت Git','git-status','refresh','',disabled('git_status'),`data-project-id="${esc(p.id)}"`))}<section class="overview-section git-panel"><p>خروجی این اجرا چند نسخهٔ مستقل است. ادغام نسخه‌ها در یک خروجی، مسیر این اجرا نیست.</p><button type="button" class="btn" data-tab="execution">خروجی‌ها و شواهد هر نسخه</button>${cached?`<p class="source-note">زمان خواندن: ${date(cached.at)}</p><pre class="response-box" dir="ltr">${esc(JSON.stringify(cached.data,null,2))}</pre>`:'<p class="source-note">وضعیت Git هنوز خوانده نشده است.</p>'}</section>`;
+    }
     return gitStateView(p) + (p.integration ? `<section class="overview-section git-panel"><h2>آخرین ادغام ثبت‌شده</h2>${integrationView(p.integration)}</section>` : '');
   }
   function integrationView(data) {
@@ -499,7 +556,8 @@
       if (!response.ok || data.ok !== true) throw new Error(data.error || 'خواندن وضعیت ناموفق بود.');
       if (!['accounts','roles','projects','tasks','events'].every(k => Array.isArray(data[k]))) throw new Error('ساختار وضعیت با قرارداد برنامه تطبیق ندارد.');
       const signature = JSON.stringify({...data,readAt:null}); const changed = signature !== stateSignature || !connected || loading;
-      state = {...data,conversations:arr(data.conversations),conversationCapabilities:data.conversationCapabilities || {},errors:arr(data.errors),capabilities:data.capabilities || {}};
+      state = {...data,autonomousRuns:arr(data.autonomousRuns),conversations:arr(data.conversations),conversationCapabilities:data.conversationCapabilities || {},errors:arr(data.errors),capabilities:data.capabilities || {}};
+      for(const [projectId,receipt] of autonomousReceipts){if(state.autonomousRuns.some(r=>r.id===receipt.requestId&&r.projectId===projectId)){receipt.pending=false;receipt.uncertain=false;receipt.error='';}}
       connected=true; loading=false; lastReceivedAt=Date.now(); connectionError=''; stateSignature=signature;
       if (changed || force) {if(pref.view==='conversations'&&chatPrimed&&wasFresh&&root.querySelector('.chat-shell')&&!force&&oldChatControls===JSON.stringify([state.accounts,state.projects,state.conversationCapabilities]))updateChatView();else render();} else { const timeEl=root.querySelector('.live-badge small'); if(timeEl)timeEl.textContent=date(state.readAt); }
       if(pref.view==='conversations'){if(!chatPrimed)openChat().catch(e=>{chatError=e.message;render();});else if(pref.conversationId)readConversation(pref.conversationId).catch(e=>{chatError=e.message;updateChatView();});}
@@ -527,6 +585,8 @@
   async function handleAction(action,el) {
     if(action.startsWith('chat-')){try{await handleChatAction(action,el);}catch(e){chatError=e.message;render();}return;}
     const p=project(el.dataset.projectId),t=task(el.dataset.taskId);
+    if(action==='autonomous-run'){await startAutonomous(p);return;}
+    if(action==='autonomous-view'||action==='autonomous-inspect'){if(p){pref.projectId=p.id;pref.view='project';pref.tab='execution';savePref();render();if(action==='autonomous-inspect')await refreshState(true);}return;}
     if(action==='close'){closeModal();return;}
     if(action==='menu'){menuOpen=!menuOpen;render();return;}
     if(action==='refresh'){await refreshState(true);return;}
@@ -590,6 +650,7 @@
   document.addEventListener('click',event=>{
     const el=event.target.closest('button');if(!el||el.disabled)return;
     if(el.dataset.view){setView(el.dataset.view);return;}
+    if(el.dataset.autonomousRun){selectedAutonomousRuns.set(el.dataset.projectId,el.dataset.autonomousRun);render();return;}
     if(el.dataset.conversation){selectConversation(el.dataset.conversation).catch(e=>{chatError=e.message;render();});return;}
     if(el.dataset.project){openProject(el.dataset.project);return;}
     if(el.dataset.tab){pref.tab=el.dataset.tab;savePref();render();return;}
@@ -604,6 +665,7 @@
   });
   document.addEventListener('change',event=>{
     const id=event.target.id;
+    if(id==='autonomous-coordinator'){const p=project(event.target.dataset.projectId);if(p&&!autonomousReceipts.has(p.id)&&!autonomousRunFor(p)&&account(event.target.value)?.provider==='codex')autonomousCoordinators.set(p.id,event.target.value);render();return;}
     if(id==='project-source'){updateProjectSource();if(event.target.value==='github')readProjectRepos();return;}
     if(id==='project-github'){const form=modal.querySelector('#project-form');form.dataset.repository=event.target.value;form.elements.source.value=event.target.value?'github':'local';updateProjectSource();return;}
     if(id==='chat-files'){addFiles([...event.target.files]);return;}
