@@ -84,6 +84,14 @@ namespace TenXMultiSpace
                 web.Settings.IsStatusBarEnabled=false;
                 web.Settings.AreDefaultContextMenusEnabled=false;
                 web.Settings.AreDevToolsEnabled=false;
+                web.PermissionRequested+=(_,a)=>
+                {
+                    if(a.PermissionKind==CoreWebView2PermissionKind.Microphone)
+                    {
+                        a.State=TrustedSource(a.Uri)&&a.IsUserInitiated?CoreWebView2PermissionState.Allow:CoreWebView2PermissionState.Deny;
+                        a.Handled=true;
+                    }
+                };
                 web.WebMessageReceived+=CoreWebView2_WebMessageReceived;
                 web.NavigationStarting+=(_,a)=>{if(!TrustedSource(a.Uri)){a.Cancel=true;OpenExternal(a.Uri);}};
                 web.NewWindowRequested+=(_,a)=>{a.Handled=true;if(TrustedSource(a.Uri))web.Navigate(a.Uri);else OpenExternal(a.Uri);};
