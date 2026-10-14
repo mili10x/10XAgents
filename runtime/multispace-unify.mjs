@@ -700,7 +700,7 @@ export class MultiSpaceUnifyEngine {
       }
 
       const nativeStatus=summary?.status||null;
-      const isIdle = ['IDLE','CASCADE_STATUS_IDLE','CORTEX_TRAJECTORY_STATUS_IDLE'].includes(nativeStatus);
+      const isIdle = ['IDLE','CASCADE_STATUS_IDLE','CASCADE_RUN_STATUS_IDLE','CORTEX_TRAJECTORY_STATUS_IDLE'].includes(nativeStatus);
       this.db.prepare('UPDATE unify_tasks SET request_observed=?,native_marker_step=? WHERE task_id=?').run(markerCount===1?1:0,markerStep,taskId);
       const combined = assistantTexts.join('\n\n').trim();
       let newStatus = summary ? 'running' : 'unknown_delivery';

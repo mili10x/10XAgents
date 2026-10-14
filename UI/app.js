@@ -220,13 +220,13 @@
     return state.accounts.find(a=>a.id==='codex-acc-1'&&a.provider==='codex')?.id || state.accounts.find(a=>a.provider==='codex')?.id || '';
   }
   function autonomousStatus(value) {
-    const labels={planning:['انتخاب تیم و برنامه‌ریزی','running'],running:['در حال اجرای کارها','running'],verifying:['بررسی خروجی‌های واقعی','review'],succeeded:['بررسی خودکار تکمیل شد','green'],blocked:['اجرا مسدود شده','error'],uncertain:['دریافت یا نتیجه نامشخص','amber'],cancelled:['لغو ثبت‌شده','neutral']};
+    const labels={planning:['انتخاب تیم و برنامه‌ریزی','running'],running:['در حال اجرای کارها','running'],repairing:['ترمیم کار توسط CoS','running'],verifying:['بررسی خروجی‌های واقعی','review'],succeeded:['بررسی خودکار تکمیل شد','green'],blocked:['اجرا مسدود شده','error'],uncertain:['دریافت یا نتیجه نامشخص','amber'],cancelled:['لغو ثبت‌شده','neutral']};
     const pair=labels[value]||[value||'وضعیت ثبت نشده','amber'];return {label:pair[0],type:pair[1]};
   }
   function canCreateAutonomousRun(p) {
     if(!p||disabled('autonomous_run')||!p.goal||!p.criteria||!defaultCoordinator(p))return false;
     const runs=autonomousRunsFor(p),latest=runs[0],receipt=autonomousReceipts.get(p.id);
-    if(!latest||!['succeeded','blocked','cancelled'].includes(latest.status)||runs.some(r=>['planning','running','verifying','uncertain'].includes(r.status))||tasksFor(p).some(t=>['running','preparing','unknown_delivery'].includes(t.status)))return false;
+    if(!latest||!['succeeded','blocked','cancelled'].includes(latest.status)||runs.some(r=>['planning','running','repairing','verifying','uncertain'].includes(r.status))||tasksFor(p).some(t=>['running','preparing','unknown_delivery'].includes(t.status)))return false;
     return !receipt || (!receipt.pending&&!receipt.uncertain&&runs.some(r=>r.id===receipt.requestId));
   }
   function autonomousTeam(run) {

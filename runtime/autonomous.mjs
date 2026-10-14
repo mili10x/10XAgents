@@ -95,7 +95,14 @@ export class AutonomousRunManager {
   async shouldCollect(task){
     if(!task.verification)return true;
     if(task.verification.status!=='failed'||task.verification.checkRevision===outputCheckRevision()||task.outputRechecks?.includes(outputCheckRevision()))return false;
-    try{const receipt=await this.core.engine.getTaskStatus(task.attemptId);demand(receipt.status==='response_ready'&&receipt.receipt?.observed&&receipt.receipt.requestId===task.attemptId&&receipt.receipt.threadId===task.threadId&&receipt.isolation?.workspaceVerified,'Exact delivered native receipt is not proven for output recheck');
+    try{const receipt=await this.core.engine.getTaskStatus(task.attemptId);
+      const exact=receipt.receipt?.observed&&receipt.receipt.requestId===task.attemptId&&receipt.receipt.threadId===task.threadId&&receipt.isolation?.workspaceVerified;
+      if(receipt.status==='failed'&&receipt.terminal?.confirmed&&exact){
+        task.failureHistory ||= [];task.failureHistory.push({at:now(),status:task.status,error:task.error,requestId:task.attemptId,receipt:task.nativeReceipt,verification:structuredClone(task.verification)});
+        task.status='failed';task.error=receipt.error||receipt.terminal.error||'Native terminal execution failed';task.terminal=receipt.terminal;task.nativeReceipt=receipt.receipt;task.workspaceVerified=true;
+        this.diagnostic(this.run(task.autonomousRunId),'native failure recovered','Fresh exact native terminal error replaces the old partial response status; scoped source remains available for CoS repair',task.id);this.save();return false;
+      }
+      demand(receipt.status==='response_ready'&&exact,'Exact delivered native receipt is not proven for output recheck');
       const actual=(await this.core.artifact(task)).value,v=task.verification;demand(v.commit&&actual.head===v.commit&&actual.head===task.artifact?.head&&actual.digest===(v.artifactDigest||task.artifact?.digest),'Delivered commit/digest changed since the failed output check');task.nativeReceipt=receipt.receipt;task.workspaceVerified=true;
       task.outputCheckHistory ||= [];task.outputCheckHistory.push(structuredClone(v));task.outputRechecks ||= [];task.outputRechecks.push(outputCheckRevision());this.diagnostic(this.run(task.autonomousRunId),'output recheck','Collector revision changed; unchanged exact delivered artifact reserved for one verification without worker resubmission',task.id);this.save();return true;
     }catch(e){this.diagnostic(this.run(task.autonomousRunId),'output recheck blocked',e.message,task.id);this.save();return false;}

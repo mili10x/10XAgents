@@ -102,3 +102,12 @@ test('PREPARING overlap fixture: no engine lookup before assignment/private prep
 test('repair schema fixture: cannot shrink tasks, substitute unauthorized account or seed absent partial evidence',()=>{
   const repair={taskId:'original',eligibleProfiles:['healthy-fixture'],evidence:{partial:null}},document={reply:'Explicit fixture',repair:{taskId:'original',action:'reassign',profileId:'healthy-fixture',seedPartial:false,reason:'Existing account'}};assert.equal(validateRepairDocument(document,repair),document);assert.throws(()=>validateRepairDocument({...document,delegation:{tasks:[]}},repair),/Invalid/);assert.throws(()=>validateRepairDocument({...document,repair:{...document.repair,taskId:'replacement'}},repair),/exact task/);assert.throws(()=>validateRepairDocument({...document,repair:{...document.repair,profileId:'paid-new-account'}},repair),/unauthorized/);assert.throws(()=>validateRepairDocument({...document,repair:{...document.repair,seedPartial:true}},repair),/unverified/);
 });
+
+test('fresh terminal error fixture: old partial response cannot become a successful collected variant',async()=>{
+  const f=await fixture({terminalProof:false});try{
+    const t=f.healthy;await f.worktrees.checkpoint(t.attemptId,'Original partial fixture code');t.artifact=(await f.core.artifact(t)).value;
+    t.verification={status:'failed',commit:t.artifact.head,artifactDigest:t.artifact.digest,checkRevision:'viewer-build-v1',checks:[]};
+    const prior=f.engine.results.get(t.attemptId);f.engine.results.set(t.attemptId,{...prior,status:'failed',error:'Explicit terminal fixture network failure',terminal:{confirmed:true,nativeStatus:'CASCADE_RUN_STATUS_IDLE',reason:'native_idle_error',error:'Explicit terminal fixture network failure',at:stamp()}});
+    assert.equal(await f.autonomous.shouldCollect(t),false);assert.equal(t.status,'failed');assert.equal(t.terminal.confirmed,true);assert.match(t.error,/network failure/);assert.equal(t.failureHistory.length,1);assert.equal(t.failureHistory[0].verification.commit,t.artifact.head);assert.equal(f.engine.calls.length,0);assert(!t.outputRechecks);
+  }finally{await close(f);}
+});

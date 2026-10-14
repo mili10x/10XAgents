@@ -114,8 +114,8 @@ test('fixture thread creation uncertainty: stage before StartCascade rejects rea
 test('fixture legacy failed AGY quota: refresh actual native boundary/workspace, preserve partial response and prove terminal failure',async()=>{
   const f=fixture();try{
     const id=insert(f,{status:'failed',threadId:'fixture-quota',observed:1,error:'Stored old quota error',isolation:true});let calls=0;
-    f.engine.agyRpc=async(_p,method)=>{calls++;return method==='GetAllCascadeTrajectories'?{trajectorySummaries:{'fixture-quota':{status:'IDLE'}}}:{steps:[{userInput:{items:[{text:`[ANTIGRAVITY-CHATS:${id}]`}]}},{plannerResponse:{response:'Actual fixture partial output'}},{errorMessage:{error:{modelErrorMessage:'RESOURCE_EXHAUSTED 429 reset 26h'}}}]};};
-    const result=await f.engine.getTaskStatus(id);assert.equal(calls,2);assert.equal(result.status,'failed');assert.equal(result.terminal.confirmed,true);assert.equal(result.terminal.nativeStatus,'IDLE');assert.match(result.terminal.error,/RESOURCE_EXHAUSTED/);assert.equal(result.receipt.observed,true);assert.match(result.response,/partial output/);
+    f.engine.agyRpc=async(_p,method)=>{calls++;return method==='GetAllCascadeTrajectories'?{trajectorySummaries:{'fixture-quota':{status:'CASCADE_RUN_STATUS_IDLE'}}}:{steps:[{userInput:{items:[{text:`[ANTIGRAVITY-CHATS:${id}]`}]}},{plannerResponse:{response:'Actual fixture partial output'}},{errorMessage:{error:{modelErrorMessage:'RESOURCE_EXHAUSTED 429 reset 26h'}}}]};};
+    const result=await f.engine.getTaskStatus(id);assert.equal(calls,2);assert.equal(result.status,'failed');assert.equal(result.terminal.confirmed,true);assert.equal(result.terminal.nativeStatus,'CASCADE_RUN_STATUS_IDLE');assert.match(result.terminal.error,/RESOURCE_EXHAUSTED/);assert.equal(result.receipt.observed,true);assert.match(result.response,/partial output/);
     await f.restart();f.engine.agyRpc=async()=>{throw new Error('Confirmed immutable terminal proof need not launch anything');};assert.equal((await f.engine.getTaskStatus(id)).terminal.confirmed,true);
   }finally{await f.close();}
 });
