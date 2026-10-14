@@ -51,7 +51,7 @@ export class Orchestrator {
     this.state.repositoryImports ||= [];for(const receipt of this.state.repositoryImports)if(receipt.status==='cloning'){receipt.status='unknown_delivery';receipt.error='Runtime restarted during clone; inspect retained destination without automatic retry.';}
     this.worktrees=worktrees || new WorktreeManager({root:path.join(this.dataRoot,'worktrees')});
     this.engine=engine || new MultiSpaceUnifyEngine({stateDbPath:path.join(this.dataRoot,'dispatch.db'),storageRoot,worktrees:this.worktrees});
-    this.closed=false; this.refreshing=false; this.scheduling=false; this.pending=new Set(); this.githubCli=false;this.actionTail=Promise.resolve();
+    this.closed=false; this.refreshing=false; this.scheduling=false; this.preparing=new Set();this.dispatching=new Set();this.pending=new Set(); this.githubCli=false;this.actionTail=Promise.resolve();
     for(const project of this.state.projects) if(project.scheduler)project.scheduler.enabled=false;
     for(const task of this.state.tasks)if(active.has(task.status)){ task.status='unknown_delivery'; task.error='Runtime restarted; inspect exact request receipt. No automatic resend.'; this.event(task,'recovery',task.error); }
     this.save();
@@ -190,13 +190,20 @@ export class Orchestrator {
     this.track(this.dispatch(task,{projectPath:p.path,taskMode:'read-only'}));return task;
   }
   async dispatch(task,options) {
-    try { const result=await this.engine.sendTask({profileId:task.profileId,message:task.prompt,title:task.title,requestId:task.attemptId,waitForResponse:false,...options}); if(!this.closed)await this.consume(task,result); }
-    catch(e) { task.status='failed';task.error=e.message;task.updatedAt=now();if(task.roleId==='cos'){const p=this.project(task.projectId);if(p.plan?.version===task.planVersion){p.plan.status='failed';p.plan.error=e.message;}}this.event(task,'execution_failed',e.message);this.save(); }
+    this.dispatching.add(task.id);
+    try {task.dispatchStage='send_started';this.save();const result=await this.engine.sendTask({profileId:task.profileId,message:task.prompt,title:task.title,requestId:task.attemptId,waitForResponse:false,...options});task.dispatchStage='receipt_recorded';if(!this.closed)await this.consume(task,result); }
+    catch(e) {task.status=e.uncertain?'unknown_delivery':'failed';task.error=e.message;task.updatedAt=now();if(task.roleId==='cos'){const p=this.project(task.projectId);if(p.plan?.version===task.planVersion){p.plan.status='failed';p.plan.error=e.message;}}this.event(task,'execution_failed',e.message);this.save(); }
+    finally{this.dispatching.delete(task.id);}
   }
   async consume(task,result) {
-    if(['cancelled','accepted','rejected','response_ready','failed','blocked'].includes(task.status))return;
+    if(['failed','blocked'].includes(task.status)){
+      // A persisted failure is not terminal evidence. Refresh its exact native receipt;
+      // never turn a failed/sent request into a new unsent request here.
+      if(task.autonomousRunId){task.terminal=result.terminal||{confirmed:false};task.nativeReceipt=result.receipt||task.nativeReceipt||null;task.workspaceVerified=!!result.isolation?.workspaceVerified;task.threadId=result.threadId||task.threadId;task.nativeInspectionError=null;this.save();}return;
+    }
+    if(['cancelled','accepted','rejected','response_ready'].includes(task.status))return;
     const before=JSON.stringify([task.threadId,task.response,task.error,task.workspaceVerified,task.status,task.events]);
-    task.threadId=result.threadId||task.threadId;task.response=(task.roleId==='cos'?result.finalResponse:null)||result.response||'';task.error=result.error||null;task.workspaceVerified=!!result.isolation?.workspaceVerified;task.nativeReceipt=result.receipt||task.nativeReceipt||null;
+    task.threadId=result.threadId||task.threadId;task.response=(task.roleId==='cos'?result.finalResponse:null)||result.response||'';task.error=result.error||null;task.workspaceVerified=!!result.isolation?.workspaceVerified;task.nativeReceipt=result.receipt||task.nativeReceipt||null;task.terminal=result.terminal||{confirmed:false};
     task.status=result.status==='blocked_before_send'?'blocked':result.status;task.events=Array.isArray(result.events)?result.events.slice(-60):(task.events||[]);const changed=before!==JSON.stringify([task.threadId,task.response,task.error,task.workspaceVerified,task.status,task.events]);if(changed)task.updatedAt=result.updatedAt||now();
     if(task.status==='response_ready'&&task.roleId==='cos') {
       const p=this.project(task.projectId);if(p.plan?.version!==task.planVersion||p.plan.status!=='generating')return;
@@ -217,8 +224,11 @@ export class Orchestrator {
   }
   async refresh() {
     if(this.refreshing||this.closed)return;this.refreshing=true;
-    try { for(const t of this.state.tasks.filter(t=>active.has(t.status)&&t.attemptId)){
-      try {await this.consume(t,await this.engine.getTaskStatus(t.attemptId));}catch(e){t.status='unknown_delivery';t.error='Exact request status unavailable: '+e.message;t.updatedAt=now();this.save();}
+    try { for(const t of this.state.tasks.filter(t=>t.attemptId&&(active.has(t.status)||t.autonomousRunId&&['failed','blocked'].includes(t.status)))){
+      // prepareAssignment/private harness/dependency seeding happen before an engine
+      // receipt exists. An overlapping timer must not consume that absent receipt.
+      if(this.preparing.has(t.id)||this.dispatching.has(t.id)||t.status==='preparing'&&t.dispatchStage!=='send_started')continue;
+      try {await this.consume(t,await this.engine.getTaskStatus(t.attemptId));}catch(e){if(['failed','blocked'].includes(t.status)){t.terminal={confirmed:false};t.nativeInspectionError=e.message;}else{t.status='unknown_delivery';t.error='Exact request status unavailable: '+e.message;}t.updatedAt=now();this.save();}
     } } finally {this.refreshing=false;}
   }
   async start(input) {
@@ -237,19 +247,57 @@ export class Orchestrator {
       let occupied=tasks.filter(t=>active.has(t.status)).length;
       for(const task of tasks.filter(t=>['planned','ready'].includes(t.status))) {
         if(occupied>=p.scheduler.maxConcurrency)break;
+        if(this.state.tasks.some(t=>t.id!==task.id&&t.profileId===task.profileId&&active.has(t.status)))continue;
         const dependencies=task.dependsOn.map(id=>this.task(id));if(!dependencies.every(t=>t.status==='accepted'||task.executionMode==='collaborative'&&t.autonomousRunId===task.autonomousRunId&&t.verification?.status==='passed'))continue;
-        task.status='preparing';task.attemptId=randomUUID();task.runId=p.run.runId;task.updatedAt=now();this.save();occupied++;
+        task.status='preparing';task.attemptId=task.repairAssignment?.attemptId||randomUUID();task.dispatchStage='assignment_reserved';task.runId=p.run.runId;task.updatedAt=now();this.preparing.add(task.id);this.save();occupied++;
         try {
           this.account(task.profileId);for(const dep of dependencies)if(dep.status==='accepted')await this.verifyAccepted(dep);else await this.autonomous.verifyVerifiedTask(dep);
           const a=await this.worktrees.prepareAssignment({projectPath:p.path,runId:p.run.runId,assignmentId:task.attemptId,owner:task.profileId,taskMode:'isolated-write'});
           task.executionPath=a.worktreePath;task.branch=a.branch;
           if(task.autonomousRunId)await this.autonomous.prepareTask(task);
           for(const dep of dependencies)await this.worktrees.git(a.worktreePath,['merge','--no-edit',dep.artifact.head],{env:gitEnv});
-          task.baseCommit=(await this.worktrees.git(a.worktreePath,['rev-parse','HEAD'])).trim();task.status='running';task.prompt+=`\nFeature baseline after private harness/verified dependency seeding: ${task.baseCommit}\n`+dependencies.map(d=>`Verified prerequisite ${d.title}: HEAD ${d.artifact.head}; digest ${d.review?.artifactDigest||d.verification?.artifactDigest}`).join('\n');this.event(task,'dispatch','Owned worktree and exact prerequisite commits verified');this.save();
+          task.baseCommit=(await this.worktrees.git(a.worktreePath,['rev-parse','HEAD'])).trim();
+          if(task.repairAssignment?.partial)await this.seedRepairPartial(task);
+          task.status='running';task.dispatchStage='worktree_prepared';task.prompt+=`\nFeature baseline after private harness/verified dependency seeding: ${task.baseCommit}\n`+dependencies.map(d=>`Verified prerequisite ${d.title}: HEAD ${d.artifact.head}; digest ${d.review?.artifactDigest||d.verification?.artifactDigest}`).join('\n');this.event(task,'dispatch','Owned worktree and exact prerequisite commits verified');this.save();
           this.track(this.dispatch(task,{projectPath:p.path,runId:p.run.runId,taskMode:'isolated-write'}));
-        }catch(e){task.status='blocked';task.error=e.message;task.updatedAt=now();this.event(task,'dispatch_blocked',e.message);this.save();occupied--;}
+        }catch(e){task.status='blocked';task.error=e.message;task.updatedAt=now();this.event(task,'dispatch_blocked',e.message);this.save();occupied--;}finally{this.preparing.delete(task.id);}
       }
     }}finally{this.scheduling=false;}
+  }
+  async recoverAutonomousBeforeSend(task){
+    if(!task.attemptId||!this.engine.recoverBeforeSend||task.preSendRecovery&&!task.preSendRecovery.corrected)return false;
+    let result;try{if(task.preSendRecovery){result=await this.engine.getTaskStatus(task.attemptId);if(result.recovery?.retryState!=='ready')return false;}else result=await this.engine.recoverBeforeSend(task.attemptId);}catch(error){task.preSendRecovery={eligible:false,corrected:false,reason:error.message,requestId:task.attemptId,at:now()};this.save();return false;}task.preSendRecovery={...result.recovery,requestId:task.attemptId,at:now()};this.save();
+    if(!result.recovery?.eligible||!result.recovery.corrected)return false;
+    demand(['failed','blocked'].includes(task.status)&&!task.threadId&&!task.nativeReceipt?.observed&&!result.threadId&&!result.receipt?.observed,'A sent or uncertain request cannot be retried as unsent',409);
+    task.failureHistory ||= [];task.failureHistory.push({at:now(),status:task.status,error:task.error,requestId:task.attemptId,receipt:task.nativeReceipt,events:task.events});
+    task.status='running';task.error=null;task.updatedAt=now();this.event(task,'diagnosed_before_send_recovery','Corrected readiness verified; same request UUID and owned workspace reserved for the single retry');this.save();
+    const p=this.project(task.projectId);this.track(this.dispatch(task,{projectPath:p.path,runId:task.runId,taskMode:'isolated-write'}));return true;
+  }
+  reassignAutonomousTask(input){const result=this.actionTail.then(()=>this.applyAutonomousRepair(input));this.actionTail=result.catch(()=>{});return result;}
+  async applyAutonomousRepair({run,repair,profileId,seedPartial,reason}){
+    if(repair.status==='applied')return repair;
+    const task=this.task(repair.taskId),p=this.project(task.projectId);demand(p.plan?.autonomousRunId===run.id&&task.autonomousRunId===run.id&&task.attemptId===repair.originalAttemptId,'Original autonomous task/attempt changed',409);
+    const fresh=await this.engine.getTaskStatus(task.attemptId);demand(['failed','blocked','blocked_before_send'].includes(fresh.status)&&fresh.terminal?.confirmed&&fresh.receipt?.observed&&fresh.receipt.requestId===task.attemptId&&fresh.receipt.threadId===task.threadId&&fresh.isolation?.workspaceVerified,'Exact native failure is no longer confirmed; no reassignment',409);task.terminal=fresh.terminal;task.nativeReceipt=fresh.receipt;
+    demand(['failed','blocked'].includes(task.status)&&task.terminal?.confirmed&&task.nativeReceipt?.observed&&task.workspaceVerified,'Reassignment requires proven terminal native delivery',409);
+    demand(profileId!==task.profileId&&repair.eligibleProfiles.includes(profileId)&&run.eligibleProfiles.includes(profileId)&&profileId!==run.coordinatorProfileId,'Repair account is not an existing authorized Developer',409);const account=this.account(profileId);
+    const candidate=repair.evidence.eligibleDevelopers.find(d=>d.profileId===profileId);demand(candidate,'Replacement Developer native evidence is missing',409);const healthy=await this.engine.getTaskStatus(candidate.requestId);demand(['running','response_ready','accepted'].includes(healthy.status)&&healthy.receipt?.observed&&healthy.receipt.requestId===candidate.requestId&&healthy.receipt.threadId===candidate.threadId&&healthy.isolation?.workspaceVerified&&!this.state.tasks.some(t=>t.profileId===profileId&&['failed','blocked','unknown_delivery'].includes(t.status)),'Replacement Developer is no longer eligible by current native evidence',409);
+    demand(!seedPartial||repair.evidence.partial?.changedFiles?.length,'No verified scoped partial artifact is available',409);
+    const fields=['attemptId','profileId','provider','threadId','executionPath','branch','baseCommit','featureBaselineCommit','artifact','variantIsolation','nativeReceipt','terminal','response','error','status','dispatchStage','events','allowedPaths','workspaceVerified'];const prior=Object.fromEntries(fields.map(k=>[k,structuredClone(task[k]??null)]));task.attemptHistory ||= [];task.attemptHistory.push({...prior,repairRequestId:repair.requestId,at:now()});
+    repair.status='applied';repair.profileId=profileId;repair.reason=reason;repair.appliedAt=now();repair.reassignmentAttemptId ||= randomUUID();
+    task.originalProfileId ||= prior.profileId;task.repairAssignment={requestId:repair.requestId,attemptId:repair.reassignmentAttemptId,originalAttemptId:prior.attemptId,partial:seedPartial?repair.evidence.partial:null};
+    task.prompt=`REASSIGNED ORIGINAL FEATURE AFTER PROVEN TERMINAL FAILURE\nCurrent assigned Developer ${profileId}. Original task ${task.id}; previous account ${prior.profileId}; native request ${prior.attemptId}; terminal ${JSON.stringify(prior.terminal)}. CoS repair reason: ${reason}\n${task.prompt}\nContinue the SAME complete feature/output/acceptance scope. ${seedPartial?'Verified scoped partial source is seeded after the private harness; inspect and finish it.':'Use the same frozen source; no partial artifact is seeded.'} Native delivery and source/build checks are still required; no manual quality acceptance has occurred.`;
+    Object.assign(task,{profileId:account.id,provider:account.provider,status:'ready',attemptId:null,threadId:null,executionPath:null,branch:null,baseCommit:null,featureBaselineCommit:null,artifact:null,variantIsolation:null,nativeReceipt:null,terminal:{confirmed:false},response:'',error:null,verification:null,workspaceVerified:false,successVerified:false,review:null,preSendRecovery:null,dispatchStage:null,updatedAt:now()});
+    for(const agents of [run.agents,p.agents||[]]){const agent=agents.find(a=>a.id===task.agentId);if(agent){agent.previousProfiles ||= [];if(!agent.previousProfiles.includes(prior.profileId))agent.previousProfiles.push(prior.profileId);agent.profileId=account.id;}}
+    p.scheduler.enabled=true;this.event(task,'cos_reassignment',`Same original task reassigned from ${prior.profileId} to ${profileId}; prior receipts/worktree retained`);this.save();return repair;
+  }
+  async seedRepairPartial(task){
+    const partial=task.repairAssignment.partial,prior=task.attemptHistory.find(a=>a.attemptId===partial.attemptId);demand(prior,'Original partial attempt is missing',409);
+    const actual=(await this.artifact({...task,...prior})).value;demand(actual.head===partial.head&&actual.digest===partial.digest,'Terminal partial artifact changed before recovery',409);
+    const patch=await this.worktrees.git(prior.executionPath,['diff','--no-ext-diff','--binary',prior.baseCommit,partial.head]);demand(patch.length&&patch.length<=1024*1024,'Partial recovery patch is missing or exceeds the bounded limit',409);
+    const dir=path.join(this.dataRoot,'autonomous-context');fs.mkdirSync(dir,{recursive:true});const file=path.join(dir,task.repairAssignment.attemptId+'.patch');fs.writeFileSync(file,patch,{mode:0o600});
+    await this.worktrees.git(task.executionPath,['apply','--index','--',file]);await this.worktrees.checkpoint(task.attemptId,'Scoped terminal partial recovery '+task.id);task.repairAssignment.seeded={commit:(await this.worktrees.git(task.executionPath,['rev-parse','HEAD'])).trim(),digest:partial.digest,at:now()};
+    // baseCommit intentionally remains the fresh private harness, so the full original
+    // feature delta, including seeded code, is counted by artifact/variant validation.
   }
   async artifact(task) {
     const assignment=await this.worktrees.verifyAssignment(task.attemptId);demand(path.resolve(assignment.worktreePath)===path.resolve(task.executionPath)&&assignment.branch===task.branch,'Task worktree identity mismatch',409);
