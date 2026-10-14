@@ -7,6 +7,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {ActionError,allowedPath} from './orchestrator.mjs';
 
 const execute=promisify(execFile),sha=value=>createHash('sha256').update(value).digest('hex');
+export const OUTPUT_CHECK_REVISION='viewer-build-v2';
 const check=(name,status,detail)=>({name,status,detail:String(detail).slice(0,1800)});
 const demand=(condition,message)=>{if(!condition)throw new ActionError(message,409);};
 function safeFile(root,relative){const name=allowedPath(relative),file=path.resolve(root,name),canonical=fs.realpathSync(root);demand(file.startsWith(path.resolve(root)+path.sep),'Output path escaped worktree');demand(fs.statSync(file).isFile()&&!fs.lstatSync(file).isSymbolicLink(),'Output must be a real regular file');demand(fs.realpathSync(file).toLowerCase().startsWith((canonical+path.sep).toLowerCase()),'Output junction escaped worktree');return file;}
@@ -71,12 +72,12 @@ export class VariantOutputCollector {
         demand(proof?.pid&&proof.windowHandle&&proof.audit?.binarySha256===binarySha&&proof.audit?.variantId===task.id&&proof.audit?.dataRoot===task.variantIsolation.dataRoot&&proof.audit?.mutex===task.variantIsolation.mutex&&proof.title===task.variantIsolation.title,'Actual private window/startup audit proof is incomplete');checks.push(check('private runtime window','passed',`Owned PID ${proof.pid}, HWND ${proof.windowHandle}, actual title, unique mutex/private data and exact binary audit observed; feature acceptance remains separate`));
       }catch(error){proof=null;checks.push(check('private runtime window','unproven',`Build exists but actual launch/readiness could not be verified: ${error.stderr||error.message}. No policy bypass or successful launch is claimed.`));}
       fs.writeFileSync(path.join(build,'10XAgents-variant-evidence.json'),JSON.stringify({taskId:task.id,agentId:agent.id,commit:committed.head,artifactDigest:committed.digest,binarySha256:binarySha,checks,proof},null,2));
-      filename=`${task.id.slice(0,8)}-${task.outputSpec.executable.replace(/\.exe$/i,'')}.zip`;emitted=path.join(dir,filename);
+      filename=`${task.id.slice(0,8)}-${task.outputSpec.executable.replace(/\.exe$/i,'')}.zip`;emitted=path.join(dir,randomUUID()+'-'+filename);
       if(this.archiveDirectory)await this.archiveDirectory(build,emitted);else{const script=path.join(dir,'archive.ps1');fs.writeFileSync(script,"Add-Type -AssemblyName System.IO.Compression.FileSystem\n[IO.Compression.ZipFile]::CreateFromDirectory($env:TENX_ARCHIVE_SOURCE,$env:TENX_ARCHIVE_FILE)\n");await this.command('powershell.exe',['-NoProfile','-NonInteractive','-File',script],{windowsHide:true,timeout:30000,maxBuffer:1024*1024,env:{...process.env,TENX_ARCHIVE_SOURCE:build,TENX_ARCHIVE_FILE:emitted}});}
     }
     demand((await this.core.artifact(task)).value.digest===committed.digest&&(await this.core.worktrees.git(task.executionPath,['rev-parse','HEAD'])).trim()===committed.head,'Source changed during output verification');
     const outputId=randomUUID(),bytes=fs.readFileSync(emitted),stored=path.join(dir,outputId+'-'+filename);fs.copyFileSync(emitted,stored);const output={id:outputId,outputId,taskId:task.id,agentId:agent.id,title:task.title,kind,filename,url:`/api/outputs/${task.id}/${outputId}`,sha256:sha(bytes),commit:committed.head,checks,path:stored,size:bytes.length};
-    task.verification={status:checks.some(c=>c.status!=='passed')?'failed':'passed',kind:'automated-output',commit:committed.head,artifactDigest:committed.digest,checks};return output;
+    task.verification={status:checks.some(c=>c.status!=='passed')?'failed':'passed',kind:'automated-output',revision:OUTPUT_CHECK_REVISION,commit:committed.head,artifactDigest:committed.digest,checks};return output;
   }
   verifyDownload(output){const file=safeFile(path.join(this.root,output.taskId),path.basename(output.path));demand(sha(fs.readFileSync(file))===output.sha256,'Collected output content changed; download blocked');return file;}
 }
