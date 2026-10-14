@@ -549,7 +549,7 @@
       await formAction('create_project',args,data=>{closeModal();if(data?.id){pref.projectId=data.id;pref.view='project';pref.tab='document';savePref();}toast('پروژه روی سرور ثبت شد؛ کاری شروع نشده است.');});return;
     }
     if(action==='save-role'){
-      const f=formData('role-form');if(!f)return;const v=f.values,id=f.form.dataset.roleId || 'role-'+crypto.randomUUID();
+      const f=formData('role-form');if(!f)return;const v=f.values,id=f.form.dataset.roleId || 'role-'+crypto.randomUUID().replaceAll('-','');
       const next={id,name:v.name.trim(),description:v.description.trim(),profileId:v.profileId},roles=state.roles.map(r=>r.id===id?{...r,...next}:{...r});if(!roles.some(r=>r.id===id))roles.push(next);
       await formAction('save_roles',{roles},()=>{closeModal();toast('تخصیص نقش روی سرور ذخیره شد.');});return;
     }

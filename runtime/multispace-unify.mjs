@@ -280,8 +280,8 @@ export class MultiSpaceUnifyEngine {
     child.once('error', () => this.daemons.delete(child));
     try { fs.closeSync(outFd); } catch {}
 
-    // Wait up to 8 seconds for HTTP port in daemonLogFile
-    const deadline = Date.now() + 8500;
+    // Cold profile migrations can exceed 8 seconds; wait up to 30 seconds for readiness.
+    const deadline = Date.now() + 30000;
     while (Date.now() < deadline) {
       await new Promise(r => setTimeout(r, 250));
       if (fs.existsSync(daemonLogFile)) {
