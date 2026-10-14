@@ -18,6 +18,10 @@ const PROFILES_JSON = path.join(STORAGE_ROOT, 'profiles.json');
 const PROFILES_DIR = path.join(STORAGE_ROOT, 'profiles');
 const STATE_DB_PATH = path.join(process.env.TENX_AGENTS_DATA_ROOT || path.join(process.env.LOCALAPPDATA || os.homedir(), '10XAgents'), 'dispatch.db');
 const DEFAULT_PROJECT = 'E:\\project-library-v1\\projects';
+// Actual ACC 2 boot was 34.0719117s; the former 30s startup budget cut it off.
+export const AGY_READINESS_TIMEOUT_MS = 60_000;
+const LEGACY_COLD_SOURCE_SHA256 = 'f47eccf3163a90402165544e59e7f4ca462e4bcb9eb283454862bf2762fda6ae';
+const decodeJson = (value, fallback = null) => { try { return JSON.parse(value) ?? fallback; } catch { return fallback; } };
 
 function ensureDb(dbPath = STATE_DB_PATH) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -43,6 +47,7 @@ function ensureDb(dbPath = STATE_DB_PATH) {
   `);
   if (!db.prepare('PRAGMA table_info(unify_tasks)').all().some(c=>c.name==='final_response_text')) db.exec('ALTER TABLE unify_tasks ADD COLUMN final_response_text TEXT');
   for(const [name,type] of [['request_observed','INTEGER NOT NULL DEFAULT 0'],['native_turn_id','TEXT'],['native_marker_step','INTEGER']])if(!db.prepare('PRAGMA table_info(unify_tasks)').all().some(c=>c.name===name))db.exec(`ALTER TABLE unify_tasks ADD COLUMN ${name} ${type}`);
+  for(const name of ['dispatch_stage','message_send_started_at','failure_kind','recovery_json','terminal_json'])if(!db.prepare('PRAGMA table_info(unify_tasks)').all().some(c=>c.name===name))db.exec(`ALTER TABLE unify_tasks ADD COLUMN ${name} TEXT`);
   return db;
 }
 
@@ -112,13 +117,16 @@ function decodeJwtEmail(idToken) {
 }
 
 export class MultiSpaceUnifyEngine {
-  constructor({stateDbPath = STATE_DB_PATH, storageRoot = STORAGE_ROOT, worktrees = new WorktreeManager(), spawnProcess = spawn, stopProcess } = {}) {
+  constructor({stateDbPath = STATE_DB_PATH, storageRoot = STORAGE_ROOT, worktrees = new WorktreeManager(), spawnProcess = spawn, stopProcess, readinessTimeoutMs = AGY_READINESS_TIMEOUT_MS } = {}) {
     this.worktrees = worktrees;
     this.storageRoot = storageRoot;
     this.runtimeRoot = path.dirname(stateDbPath);
     this.spawnProcess = spawnProcess;
+    this.readinessTimeoutMs=readinessTimeoutMs;
     this.children = new Map();
     this.daemons = new Set();
+    this.pendingDaemons = new Map();
+    this.endpointPromises = new Map();
     this.appServerConnections = new Set();
     this.cancelled = new Set();
     this.stopProcess = stopProcess || (async child => {
@@ -208,6 +216,13 @@ export class MultiSpaceUnifyEngine {
    * Discover or spawn an isolated Antigravity Language Server for the target profile
    */
   async ensureAntigravityEndpoint(profile) {
+    if(this.endpointPromises.has(profile.id))return this.endpointPromises.get(profile.id);
+    const pending=this._ensureAntigravityEndpoint(profile);
+    this.endpointPromises.set(profile.id,pending);
+    try{return await pending;}finally{this.endpointPromises.delete(profile.id);}
+  }
+
+  async _ensureAntigravityEndpoint(profile) {
     const paths = this.getProfilePaths(profile);
     fs.mkdirSync(path.dirname(paths.endpointFile), {recursive:true});
 
@@ -246,6 +261,9 @@ export class MultiSpaceUnifyEngine {
     }
 
     // 3. Spawn a dedicated background standalone language_server daemon for this isolated profile
+    let owned=this.pendingDaemons.get(profile.id);
+    if(owned&&!this.daemons.has(owned.child)){this.pendingDaemons.delete(profile.id);owned=null;}
+    if(!owned){
     const lsBinary = resolveAntigravityLsBinary();
     const csrfToken = `10x-ms-${profile.id}-${randomUUID()}`;
     const daemonLogDir = path.join(this.runtimeRoot, 'daemon-logs', profile.id);
@@ -280,11 +298,16 @@ export class MultiSpaceUnifyEngine {
     child.once('close', () => this.daemons.delete(child));
     child.once('error', () => this.daemons.delete(child));
     try { fs.closeSync(outFd); } catch {}
+    owned={child,csrfToken,daemonLogFile};
+    this.pendingDaemons.set(profile.id,owned);
+    }
+    const {child,csrfToken,daemonLogFile}=owned;
 
-    // Cold profile migrations can exceed 8 seconds; wait up to 30 seconds for readiness.
-    const deadline = Date.now() + 30000;
+    // Reuse our still-starting daemon; never launch another one after a timeout.
+    const deadline = Date.now() + this.readinessTimeoutMs;
     while (Date.now() < deadline) {
       await new Promise(r => setTimeout(r, 250));
+      if(!this.daemons.has(child))throw new Error('Owned Antigravity daemon exited before readiness');
       if (fs.existsSync(daemonLogFile)) {
         const text = fs.readFileSync(daemonLogFile, 'utf8');
         const m = text.match(/listening on random port at (\d+) for HTTP\b/);
@@ -298,7 +321,65 @@ export class MultiSpaceUnifyEngine {
       }
     }
 
-    throw new Error(`موتور Antigravity برای پروفایل «${profile.name}» راه‌اندازی نشد.`);
+    const error=new Error(`موتور Antigravity برای پروفایل «${profile.name}» راه‌اندازی نشد.`);
+    error.code='AGY_COLD_READINESS_TIMEOUT';
+    throw error;
+  }
+
+  _stage(taskId,stage,{sendStarted=false}={}) {
+    const at=new Date().toISOString();
+    this.db.prepare('UPDATE unify_tasks SET dispatch_stage=?,message_send_started_at=CASE WHEN ? THEN ? ELSE message_send_started_at END,updated_at=? WHERE task_id=?').run(stage,sendStarted?1:0,at,at,taskId);
+  }
+
+  async getAgyConversationMetadata(profile,chatId) {
+    const ep=await this.ensureAntigravityEndpoint(profile);
+    const {stdout}=await execFileAsync(resolveAntigravityLsBinary(),['agentapi','get-conversation-metadata',chatId],{windowsHide:true,timeout:35000,maxBuffer:1024*1024,env:{...process.env,ANTIGRAVITY_LS_ADDRESS:'127.0.0.1:'+ep.httpPort,ANTIGRAVITY_CSRF_TOKEN:ep.csrfToken}});
+    const metadata=JSON.parse(stdout.trim())?.response?.conversationMetadata?.metadata;
+    if(!metadata)throw new Error('Native Antigravity workspace metadata unavailable');
+    return metadata;
+  }
+
+  _nativeWorkspaceMatches(metadata,workDir) {
+    const uris=[...(metadata?.workspaceUris||[]),...(metadata?.workspaces||[]).map(w=>w.workspaceFolderAbsoluteUri||w.uri)].filter(Boolean);
+    try {
+      const roots=[...new Set(uris.map(uri=>fs.realpathSync(fileURLToPath(uri)).toLowerCase()))];
+      return roots.length===1&&roots[0]===fs.realpathSync(workDir).toLowerCase();
+    } catch{return false;}
+  }
+
+  async recoverBeforeSend(taskId) {
+    const row=this.db.prepare('SELECT * FROM unify_tasks WHERE task_id=?').get(taskId);
+    if(!row)throw new Error(`Task ${taskId} not found`);
+    const prior=decodeJson(row.recovery_json);
+    if(prior)return {...this._formatTaskRow(row),recovery:prior};
+    let reason='No positive cold-before-send proof',proof=null;
+    const profile=this.getProfile(row.profile_id);
+    const noSend=!row.thread_id&&!row.request_observed&&!row.message_send_started_at&&row.status==='blocked_before_send'&&['antigravity','antigravity-ide'].includes(row.app_kind);
+    if(noSend&&row.dispatch_stage==='model-readiness-started'&&row.failure_kind==='AGY_COLD_READINESS_TIMEOUT'){
+      proof={proofType:'durable pre-send cold-model-readiness failure',stage:row.dispatch_stage};
+    } else if(noSend&&!row.dispatch_stage&&!row.failure_kind&&row.error_text===`موتور Antigravity برای پروفایل «${profile.name}» راه‌اندازی نشد.`){
+      // This literal comes only from ensureEndpoint in the verified preceding code.
+      // Its dispatch catch stored blocked_before_send only while messageStarted=false.
+      // Marker absence by itself, and all legacy unknown rows, remain insufficient.
+      proof={proofType:'source-derived legacy no-send inference',sourceSha256:LEGACY_COLD_SOURCE_SHA256,invariant:'exact ensureEndpoint cold literal; old catch blocked_before_send iff messageStarted=false'};
+    }
+    if(!proof)return {...this._formatTaskRow(row),recovery:{eligible:false,reason,attempts:0,corrected:false,diagnostics:[]}};
+    const recovery={eligible:true,reason:'Proven cold model-readiness failure before thread/message creation',attempts:1,corrected:false,retryState:'reserved',diagnostics:[{at:new Date().toISOString(),...proof}],previousFailure:{status:row.status,error:row.error_text,stage:row.dispatch_stage,threadId:row.thread_id,at:row.updated_at}};
+    // Reserve before the correction probe; a crash consumes the bounded attempt.
+    const reserved=this.db.prepare('UPDATE unify_tasks SET recovery_json=? WHERE task_id=? AND recovery_json IS NULL').run(JSON.stringify(recovery),taskId);
+    if(!reserved.changes)return this._formatTaskRow(this.db.prepare('SELECT * FROM unify_tasks WHERE task_id=?').get(taskId));
+    this.db.prepare('INSERT INTO unify_events VALUES (?,?,?,?,?)').run(randomUUID(),taskId,new Date().toISOString(),'transport_recovery','Reserved one diagnosed cold-before-send recovery on the same request UUID');
+    try {
+      const data=await this.agyRpc(profile,'GetCascadeModelConfigData',{});
+      if(!data.defaultOverrideModelConfig?.modelOrAlias)throw new Error('Actual model probe returned no default model; correction unproven');
+      recovery.corrected=true;recovery.retryState='ready';
+      recovery.diagnostics.push({at:new Date().toISOString(),method:'GetCascadeModelConfigData',success:true,proofType:'new actual model/readiness probe'});
+    } catch(error){
+      recovery.retryState='failed';recovery.reason='Cold readiness correction probe failed; retry consumed';
+      recovery.diagnostics.push({at:new Date().toISOString(),method:'GetCascadeModelConfigData',success:false,error:error.message});
+    }
+    this.db.prepare('UPDATE unify_tasks SET recovery_json=? WHERE task_id=?').run(JSON.stringify(recovery),taskId);
+    return this._formatTaskRow(this.db.prepare('SELECT * FROM unify_tasks WHERE task_id=?').get(taskId));
   }
 
   async agyRpc(profile, method, body) {
@@ -364,7 +445,26 @@ export class MultiSpaceUnifyEngine {
     if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskId))throw new Error('requestId must be a UUID');
     const signature = JSON.stringify({profileId,projectPath:sourceProjectPath,message,threadId,title,runId:runId||null,taskMode:taskMode||null});
     const previous=this.db.prepare('SELECT * FROM worktree_requests WHERE task_id=?').get(taskId);
-    if(previous){if(previous.signature!==signature)throw new Error('requestId already belongs to another task');return {...await this.getTaskStatus(taskId),duplicate:true,canRetryAutomatically:false};}
+    if(previous){
+      if(previous.signature!==signature)throw new Error('requestId already belongs to another task');
+      const row=this.db.prepare('SELECT * FROM unify_tasks WHERE task_id=?').get(taskId),recovery=decodeJson(row.recovery_json);
+      if(recovery?.corrected&&recovery.retryState==='ready'&&row.status==='blocked_before_send'&&!row.thread_id&&!row.request_observed&&!row.message_send_started_at){
+        recovery.retryState='consumed';recovery.dispatchedAt=new Date().toISOString();
+        const consumed=this.db.prepare("UPDATE unify_tasks SET recovery_json=?,status='running',dispatch_stage='recovery-dispatch-started',updated_at=? WHERE task_id=? AND recovery_json=?").run(JSON.stringify(recovery),recovery.dispatchedAt,taskId,row.recovery_json);
+        if(consumed.changes){
+          try {
+            let isolation=decodeJson(previous.isolation);
+            if(taskMode!=='read-only')isolation=await this.worktrees.verifyAssignment(taskId);
+            if(!isolation||path.resolve(isolation.worktreePath).toLowerCase()!==path.resolve(row.project_path).toLowerCase())throw new Error('Recovery requires the same existing owned execution workspace');
+            return await this._dispatchAntigravityTask({taskId,profile,workDir:row.project_path,message:this.worktrees.contract(isolation,message),threadId:null,title,waitForResponse,timeoutMs,isolation});
+          } catch(error){
+            const sent=this.db.prepare('SELECT message_send_started_at FROM unify_tasks WHERE task_id=?').get(taskId)?.message_send_started_at;
+            this.db.prepare('UPDATE unify_tasks SET status=?,error_text=?,updated_at=? WHERE task_id=?').run(sent?'unknown_delivery':'blocked_before_send',error.message,new Date().toISOString(),taskId);
+          }
+        }
+      }
+      return {...await this.getTaskStatus(taskId),duplicate:true,canRetryAutomatically:false};
+    }
     if(threadId){const active=this.db.prepare("SELECT task_id FROM unify_tasks WHERE thread_id=? AND status IN ('preparing','running','unknown_delivery')").get(threadId);if(active)throw new Error('Thread still has an unresolved task; inspect its exact receipt');}
     const now = new Date().toISOString();
     this.db.exec('BEGIN IMMEDIATE');
@@ -375,6 +475,7 @@ export class MultiSpaceUnifyEngine {
     } catch(error){this.db.exec('ROLLBACK');if(this.db.prepare('SELECT task_id FROM worktree_requests WHERE task_id=?').get(taskId))return this.sendTask({profileId,projectPath,message,threadId,title,waitForResponse,timeoutMs,requestId:taskId,runId,taskMode});throw error;}
     let isolation;
     try {
+      this._stage(taskId,'assignment-started');
       isolation=await this.worktrees.prepareAssignment({projectPath:sourceProjectPath,runId,assignmentId:taskId,owner:profileId,taskMode,threadId});
       if (taskMode !== 'read-only' && (!isolation?.assignmentId || path.resolve(isolation.worktreePath).toLowerCase() === path.resolve(sourceProjectPath).toLowerCase())) throw new Error('Isolated write assignment required; source dispatch denied');
       const workDir=isolation?.worktreePath||sourceProjectPath;
@@ -384,7 +485,8 @@ export class MultiSpaceUnifyEngine {
       if(profile.appKind==='codex')return await this._dispatchCodexTask({taskId,profile,workDir,message:prompt,threadId,waitForResponse,timeoutMs,isolation,taskMode});
       return await this._dispatchAntigravityTask({taskId,profile,workDir,message:prompt,threadId,title,waitForResponse,timeoutMs,isolation});
     } catch(error) {
-      this.db.prepare("UPDATE unify_tasks SET status='blocked_before_send',error_text=?,updated_at=? WHERE task_id=?").run(error.message,new Date().toISOString(),taskId);
+      const sent=this.db.prepare('SELECT message_send_started_at FROM unify_tasks WHERE task_id=?').get(taskId)?.message_send_started_at;
+      this.db.prepare('UPDATE unify_tasks SET status=?,error_text=?,updated_at=? WHERE task_id=?').run(sent?'unknown_delivery':'blocked_before_send',error.message,new Date().toISOString(),taskId);
       return this.getTaskStatus(taskId);
     }
   }
@@ -406,6 +508,7 @@ export class MultiSpaceUnifyEngine {
 
       const gitScopeCount=Number(process.env.GIT_CONFIG_COUNT||0);
       const gitScopeEnv={GIT_CONFIG_COUNT:String(gitScopeCount+2),[`GIT_CONFIG_KEY_${gitScopeCount}`]:"safe.directory",[`GIT_CONFIG_VALUE_${gitScopeCount}`]:path.resolve(workDir).replaceAll("\\","/"),[`GIT_CONFIG_KEY_${gitScopeCount+1}`]:"core.autocrlf",[`GIT_CONFIG_VALUE_${gitScopeCount+1}`]:"false"};
+      this._stage(taskId,'message-send-started',{sendStarted:true});
       const child = this.spawnProcess(codexExe, args, {
         cwd: workDir,
         windowsHide: true,
@@ -486,21 +589,29 @@ export class MultiSpaceUnifyEngine {
   async _dispatchAntigravityTask({ taskId, profile, workDir, message, threadId, title, waitForResponse, timeoutMs, isolation }) {
     let messageStarted=false;
     try {
+      this._stage(taskId,'model-readiness-started');
       const modelData = await this.agyRpc(profile, 'GetCascadeModelConfigData', {});
       const defaultModel = modelData.defaultOverrideModelConfig?.modelOrAlias;
+      if(!defaultModel)throw new Error('Actual Antigravity model configuration has no default model');
+      this._stage(taskId,'model-readiness-confirmed');
       let activeChatId = threadId;
 
       const taggedPrompt = `[ANTIGRAVITY-CHATS:${taskId}]\nProject directory (use this exact folder): ${JSON.stringify(workDir)}\n\nUSER REQUEST:\n${message}`;
 
       if (!activeChatId) {
+        this._stage(taskId,'project-registration-started');
         const projectId = await this.ensureAgyProject(profile, workDir);
         const folderUri = pathToFileURL(workDir).href;
+        this._stage(taskId,'thread-creation-started');
         const created = await this.agyRpc(profile, 'StartCascade', {
           projectId,
           workspaceUris: [folderUri],
           source: 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT'
         });
         activeChatId = created.cascadeId;
+        if(!activeChatId)throw new Error('Native Antigravity thread creation returned no thread ID');
+        this.db.prepare('UPDATE unify_tasks SET thread_id=? WHERE task_id=?').run(activeChatId,taskId);
+        this._stage(taskId,'thread-created');
         await this.agyRpc(profile, 'UpdateConversationAnnotations', {
           cascadeId: activeChatId,
           annotations: {
@@ -515,14 +626,13 @@ export class MultiSpaceUnifyEngine {
         .run(activeChatId, new Date().toISOString(), taskId);
 
       if(isolation){
-        const ep=await this.ensureAntigravityEndpoint(profile);
-        const {stdout}=await execFileAsync(resolveAntigravityLsBinary(),['agentapi','get-conversation-metadata',activeChatId],{windowsHide:true,timeout:35000,maxBuffer:1024*1024,env:{...process.env,ANTIGRAVITY_LS_ADDRESS:'127.0.0.1:'+ep.httpPort,ANTIGRAVITY_CSRF_TOKEN:ep.csrfToken}});
-        const metadata=JSON.parse(stdout.trim())?.response?.conversationMetadata?.metadata;
-        if(!metadata)throw new Error('Native Antigravity workspace metadata unavailable; no task sent');
+        this._stage(taskId,'workspace-verification-started');
+        const metadata=await this.getAgyConversationMetadata(profile,activeChatId);
         isolation=await this.worktrees.verifyNative(isolation,{workspaceUris:metadata.workspaceUris||[],workspaces:(metadata.workspaces||[]).map(w=>({uri:w.workspaceFolderAbsoluteUri}))});
         this.worktrees.bindThread(isolation,activeChatId);
         this.db.prepare('UPDATE worktree_requests SET isolation=? WHERE task_id=?').run(JSON.stringify(isolation),taskId);
       }
+      this._stage(taskId,'message-send-started',{sendStarted:true});
       messageStarted=true;
       await this.agyRpc(profile, 'SendUserCascadeMessage', {
         cascadeId: activeChatId,
@@ -534,6 +644,7 @@ export class MultiSpaceUnifyEngine {
           }
         }
       });
+      this._stage(taskId,'message-send-returned');
 
       if (!waitForResponse) {
         return this.getTaskStatus(taskId);
@@ -550,8 +661,9 @@ export class MultiSpaceUnifyEngine {
       }
       return await this.refreshAntigravityTask(taskId, profile, activeChatId);
     } catch (err) {
-      this.db.prepare(`UPDATE unify_tasks SET status = ?, error_text = ?, updated_at = ? WHERE task_id = ?`)
-        .run(messageStarted?'unknown_delivery':'blocked_before_send',err.message, new Date().toISOString(), taskId);
+      const boundary=this.db.prepare('SELECT message_send_started_at FROM unify_tasks WHERE task_id=?').get(taskId);
+      this.db.prepare(`UPDATE unify_tasks SET status = ?, error_text = ?, failure_kind=?, updated_at = ? WHERE task_id = ?`)
+        .run(messageStarted||boundary?.message_send_started_at?'unknown_delivery':'blocked_before_send',err.message,err.code==='AGY_COLD_READINESS_TIMEOUT'?err.code:null,new Date().toISOString(),taskId);
       return this.getTaskStatus(taskId);
     }
   }
@@ -582,12 +694,14 @@ export class MultiSpaceUnifyEngine {
           const resp = step.plannerResponse.response || step.plannerResponse.responseText;
           if (resp) assistantTexts.push(resp);
         } else if (inOurRequest && step.errorMessage?.error) {
-          errorMsg = step.errorMessage.error.shortError || step.errorMessage.error.modelErrorMessage || step.errorMessage.error.userErrorMessage;
+          const nativeError=step.errorMessage.error;
+          errorMsg = typeof nativeError==='string'?nativeError:nativeError.shortError || nativeError.modelErrorMessage || nativeError.userErrorMessage;
         }
       }
 
-      const isIdle = !!summary && /IDLE/.test(summary.status || '');
-      if(markerStep!==null)this.db.prepare('UPDATE unify_tasks SET request_observed=?,native_marker_step=? WHERE task_id=?').run(markerCount===1?1:0,markerStep,taskId);
+      const nativeStatus=summary?.status||null;
+      const isIdle = ['IDLE','CASCADE_STATUS_IDLE','CORTEX_TRAJECTORY_STATUS_IDLE'].includes(nativeStatus);
+      this.db.prepare('UPDATE unify_tasks SET request_observed=?,native_marker_step=? WHERE task_id=?').run(markerCount===1?1:0,markerStep,taskId);
       const combined = assistantTexts.join('\n\n').trim();
       let newStatus = summary ? 'running' : 'unknown_delivery';
       if (!summary) errorMsg = 'Antigravity trajectory summary unavailable; completion is unproven';
@@ -598,10 +712,22 @@ export class MultiSpaceUnifyEngine {
       }
       if(laterUserTurn||markerCount>1){newStatus='unknown_delivery';errorMsg='Additional native user turn prevents terminal completion proof for this exact request; no resend';}
 
+      const row=this.db.prepare('SELECT * FROM unify_tasks WHERE task_id=?').get(taskId);
+      let workspaceMatches=this._nativeWorkspaceMatches(summary,row.project_path),workspaceError=null;
+      const isolation=decodeJson(this.db.prepare('SELECT isolation FROM worktree_requests WHERE task_id=?').get(taskId)?.isolation);
+      if(isIdle&&markerCount===1&&!laterUserTurn&&!workspaceMatches&&isolation){
+        try{workspaceMatches=this._nativeWorkspaceMatches(await this.getAgyConversationMetadata(profile,chatId),row.project_path);}
+        catch(error){workspaceError=error.message;}
+      }
+      const confirmed=isIdle&&markerCount===1&&!laterUserTurn&&workspaceMatches;
+      const terminal={confirmed,nativeStatus,reason:confirmed?(errorMsg?'native_idle_error':'native_idle'):!summary?'native_summary_unavailable':markerCount!==1?'exact_native_marker_unproven':laterUserTurn?'later_native_user_boundary':!isIdle?'native_not_idle':'exact_native_workspace_unproven',error:errorMsg||workspaceError,at:new Date().toISOString()};
+      this.db.prepare('UPDATE unify_tasks SET terminal_json=? WHERE task_id=?').run(JSON.stringify(terminal),taskId);
+
       const previous=this.db.prepare('SELECT status,response_text,error_text FROM unify_tasks WHERE task_id=?').get(taskId);
       if(previous.status!==newStatus||(previous.response_text||null)!==(combined||null)||(previous.error_text||null)!==(errorMsg||null))this.db.prepare('UPDATE unify_tasks SET status=?,response_text=?,error_text=?,updated_at=? WHERE task_id=?').run(newStatus,combined||null,errorMsg||null,new Date().toISOString(),taskId);
     } catch (error) {
       this.db.prepare("UPDATE unify_tasks SET status='unknown_delivery',error_text=?,updated_at=? WHERE task_id=?").run(error.message,new Date().toISOString(),taskId);
+      this.db.prepare('UPDATE unify_tasks SET terminal_json=? WHERE task_id=?').run(JSON.stringify({confirmed:false,nativeStatus:null,reason:'native_probe_failed',error:error.message,at:new Date().toISOString()}),taskId);
     }
     return this._formatTaskRow(this.db.prepare('SELECT * FROM unify_tasks WHERE task_id=?').get(taskId));
   }
@@ -617,22 +743,25 @@ export class MultiSpaceUnifyEngine {
     if(candidates.length!==1)return;
     const file=candidates[0],size=fs.statSync(file).size,length=Math.min(size,8*1024*1024),buffer=Buffer.alloc(length),fd=fs.openSync(file,'r');
     try{fs.readSync(fd,buffer,0,length,size-length);}finally{fs.closeSync(fd);}
-    let turnId=null,completion=null,completionAt=null,currentRoot=null,currentTurnId=null;const matchingTurns=new Set();
+    let turnId=null,completion=null,completionAt=null,currentRoot=null,currentTurnId=null,laterUserTurn=false,markerCount=0;const matchingTurns=new Set();
     for(const line of buffer.toString('utf8').split('\n')){
       let entry;try{entry=JSON.parse(line);}catch{continue;}
       if(Date.parse(entry.timestamp)<created)continue;
       const p=entry.payload;
       if(entry.type==='turn_context'){currentRoot=p.cwd;currentTurnId=p.turn_id||null;}
       if(entry.type==='response_item'&&p.role==='user'){
+        if(turnId)laterUserTurn=true;
         const text=(p.content||[]).map(item=>item.text||'').join('\n');
         const matches=text.includes(`[10X-WORKTREE-REQUEST:${row.task_id}]`);
-        if(matches&&currentRoot&&path.resolve(currentRoot).toLowerCase()===path.resolve(row.project_path).toLowerCase()){turnId=p.internal_chat_message_metadata_passthrough?.turn_id||currentTurnId;if(turnId)matchingTurns.add(turnId);}
+        if(matches&&currentRoot&&path.resolve(currentRoot).toLowerCase()===path.resolve(row.project_path).toLowerCase()){markerCount++;turnId=p.internal_chat_message_metadata_passthrough?.turn_id||currentTurnId;if(turnId)matchingTurns.add(turnId);}
       }
       if(entry.type==='event_msg'&&p.type==='task_complete'&&turnId&&p.turn_id===turnId){completion=p;completionAt=entry.timestamp;}
     }
-    if(matchingTurns.size!==1)return;
+    if(matchingTurns.size!==1||markerCount!==1)return;
     this.db.prepare('UPDATE unify_tasks SET request_observed=1,native_turn_id=? WHERE task_id=?').run([...matchingTurns][0],row.task_id);
+    if(laterUserTurn){this.db.prepare('UPDATE unify_tasks SET terminal_json=? WHERE task_id=?').run(JSON.stringify({confirmed:false,nativeStatus:null,reason:'later_native_user_boundary',error:'Additional native user turn prevents exact terminal proof',at:new Date().toISOString()}),row.task_id);return;}
     if(!completion)return;
+    this.db.prepare('UPDATE unify_tasks SET terminal_json=? WHERE task_id=?').run(JSON.stringify({confirmed:true,nativeStatus:'COMPLETED',reason:'native_task_complete_for_exact_marker_turn_and_workspace',error:null,at:completionAt}),row.task_id);
     this.db.prepare("UPDATE unify_tasks SET status='response_ready',response_text=?,final_response_text=?,error_text=NULL,updated_at=? WHERE task_id=?").run(completion.last_agent_message||'',completion.last_agent_message||'',completionAt||row.updated_at,row.task_id);
   }
 
@@ -640,12 +769,13 @@ export class MultiSpaceUnifyEngine {
     const row = this.db.prepare(`SELECT * FROM unify_tasks WHERE task_id = ?`).get(taskId);
     if (!row) throw new Error(`تسک «${taskId}» یافت نشد.`);
 
-    if(row.app_kind==='codex'&&(['running','unknown_delivery'].includes(row.status)||row.status==='response_ready'&&!row.request_observed)){
+    const terminal=decodeJson(row.terminal_json,{confirmed:false});
+    if(row.app_kind==='codex'&&(['running','unknown_delivery','failed','response_ready'].includes(row.status)&&!terminal.confirmed)){
       this.refreshCodexTask(row);
       return this._formatTaskRow(this.db.prepare('SELECT * FROM unify_tasks WHERE task_id=?').get(taskId));
     }
 
-    if (['running','unknown_delivery'].includes(row.status) && row.app_kind !== 'codex' && row.thread_id) {
+    if (['running','unknown_delivery','failed','response_ready'].includes(row.status) && row.app_kind !== 'codex' && row.thread_id && !terminal.confirmed) {
       const profile = this.getProfile(row.profile_id);
       return await this._readRowAfterRefresh(row, profile);
     }
@@ -669,6 +799,9 @@ export class MultiSpaceUnifyEngine {
       isolation: JSON.parse(this.db.prepare('SELECT isolation FROM worktree_requests WHERE task_id=?').get(row.task_id)?.isolation||'null'),
       successVerified: false,
       receipt:{requestId:row.task_id,threadId:row.thread_id,turnId:row.native_turn_id||null,markerStep:row.native_marker_step??null,observed:row.request_observed===1,source:row.app_kind==='codex'?'native-session-request-marker':'native-trajectory-request-marker'},
+      recovery:decodeJson(row.recovery_json,{eligible:false,reason:'No diagnosed recovery reserved',attempts:0,corrected:false,diagnostics:[]}),
+      terminal:decodeJson(row.terminal_json,{confirmed:false,nativeStatus:null,reason:'native_terminal_unproven',error:null,at:null}),
+      dispatch:{stage:row.dispatch_stage||null,messageSendStartedAt:row.message_send_started_at||null},
       title: row.title,
       prompt: row.prompt,
       status: row.status,
