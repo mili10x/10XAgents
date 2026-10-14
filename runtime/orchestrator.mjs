@@ -126,6 +126,7 @@ export class Orchestrator {
     demand(input&&typeof input.action==='string','Action is required'); demand(!this.closed,'Runtime is shutting down',503);
     switch(input.action) {
       case 'autonomous_run': demand(this.autonomous,'Autonomous CoS service unavailable',503);return this.autonomous.action(input);
+      case 'autonomous_source_index_evidence': demand(this.autonomous,'Autonomous CoS service unavailable',503);return this.autonomous.sourceIndexEvidence(input);
       case 'create_project': return this.createProject(input);
       case 'create_github_project': return this.createGithubProject(input);
       case 'save_roles': return this.saveRoles(input.roles);

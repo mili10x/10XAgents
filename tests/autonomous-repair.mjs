@@ -111,3 +111,21 @@ test('fresh terminal error fixture: old partial response cannot become a success
     assert.equal(await f.autonomous.shouldCollect(t),false);assert.equal(t.status,'failed');assert.equal(t.terminal.confirmed,true);assert.match(t.error,/network failure/);assert.equal(t.failureHistory.length,1);assert.equal(t.failureHistory[0].verification.commit,t.artifact.head);assert.equal(f.engine.calls.length,0);assert(!t.outputRechecks);
   }finally{await close(f);}
 });
+test('real Git source preservation fixture: cache refresh is harmless but staged content or flags cannot pass',async()=>{
+  const f=await fixture({terminalProof:false});try{
+    const file=path.join(f.source,'baseline.txt'),bytes=fs.readFileSync(file),before=await f.worktrees.capture(f.source);
+    fs.utimesSync(file,new Date(),new Date(Date.now()+5000));await git(f.source,['update-index','--refresh']);const refreshed=await f.worktrees.capture(f.source);assert.notEqual(refreshed.indexHash,before.indexHash);assert.equal(await f.autonomous.sourcePreserved(f.run),true);
+    fs.writeFileSync(file,'Staged altered content');await git(f.source,['add','baseline.txt']);fs.writeFileSync(file,bytes);assert.equal(await f.autonomous.sourcePreserved(f.run),false);
+    await git(f.source,['reset','HEAD','--','baseline.txt']);await git(f.source,['update-index','--assume-unchanged','baseline.txt']);assert.equal(await f.autonomous.sourcePreserved(f.run),false);
+  }finally{await close(f);}
+});
+
+test('legacy source evidence fixture: exact captured baseline required and real staged changes stay blocked',async()=>{
+  const f=await fixture({terminalProof:false});try{
+    const baseline={path:f.source,head:f.sourceHead,clean:true,index:f.run.repoRun.sourceIndexHash};delete f.run.repoRun.sourceContentFingerprint;delete f.run.repoRun.sourceIndexContentHash;delete f.run.repoRun.sourceIndexHash;
+    const file=path.join(f.source,'baseline.txt');fs.utimesSync(file,new Date(),new Date(Date.now()+5000));await git(f.source,['update-index','--refresh']);assert.equal(await f.autonomous.sourcePreserved(f.run),false);
+    await assert.rejects(()=>f.autonomous.sourceIndexEvidence({runId:f.run.id,originalIndexHash:'a'.repeat(64),capturedCleanBaseline:{...baseline,index:'a'.repeat(64)}}),/does not prove unchanged source/);
+    await f.autonomous.sourceIndexEvidence({runId:f.run.id,originalIndexHash:baseline.index,capturedCleanBaseline:baseline});assert.equal(await f.autonomous.sourcePreserved(f.run),true);assert.equal(f.run.sourceIndexEvidence.kind,'owner-provided-captured-clean-git-checkpoint');
+    const bytes=fs.readFileSync(file);fs.writeFileSync(file,'Staged altered legacy content');await git(f.source,['add','baseline.txt']);fs.writeFileSync(file,bytes);assert.equal(await f.autonomous.sourcePreserved(f.run),false);
+  }finally{await close(f);}
+});

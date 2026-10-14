@@ -65,6 +65,7 @@ export class WorktreeManager {
   runFile(runId) { return path.join(this.state,'runs',`${id(runId)}.json`); }
   assignmentFile(assignmentId) { return path.join(this.state,'assignments',`${id(assignmentId)}.json`); }
   threadFile(owner,threadId) { return path.join(this.state,'threads',`${digest(`${owner}:${threadId}`)}.json`); }
+  async indexContentHash(root) { return digest(await this.git(root,['ls-files','-z','--stage','-v'])); }
   async capture(root) {
     // HEAD names are needed too: a staged deletion is absent from the real index.
     const names = [...new Set([...split(await this.git(root,['ls-tree','-rz','--name-only','HEAD'])),...split(await this.git(root,['ls-files','-z','--cached','--others','--exclude-standard']))])].sort();
@@ -96,6 +97,7 @@ export class WorktreeManager {
         if(fs.existsSync(markerPath))throw new Error('Finish the existing integration/rebase before preparing another baseline');
       }
       const before=await this.capture(repo.sourceRoot);
+      const sourceIndexContentHash=await this.indexContentHash(repo.sourceRoot);
       const index=path.join(this.state,'tmp',`${runId}.index`);
       fs.mkdirSync(path.dirname(index),{recursive:true});
       const env={GIT_INDEX_FILE:index,GIT_AUTHOR_NAME:'10X Worktree Snapshot',GIT_AUTHOR_EMAIL:'snapshot@localhost',GIT_COMMITTER_NAME:'10X Worktree Snapshot',GIT_COMMITTER_EMAIL:'snapshot@localhost'};
@@ -111,10 +113,11 @@ export class WorktreeManager {
         if(this.beforeSnapshotVerify)await this.beforeSnapshotVerify();
         const after=await this.capture(repo.sourceRoot);
         if(JSON.stringify(before)!==JSON.stringify(after))throw new Error('Source changed during snapshot; dispatch stopped');
+        if(await this.indexContentHash(repo.sourceRoot)!==sourceIndexContentHash)throw new Error('Source staging changed during snapshot; dispatch stopped');
         const snapshotCommit=(await this.git(repo.sourceRoot,['commit-tree',tree,'-p',before.head,'-m',`Private worktree baseline ${runId}`],{env})).trim();
         const snapshotRef=`refs/10x-worktrees/runs/${runId}`;
         await this.git(repo.sourceRoot,['update-ref',snapshotRef,snapshotCommit,'0'.repeat(before.head.length)]);
-        const run={version:1,...repo,runId,snapshotCommit,snapshotRef,createdAt:stamp(),excluded:[...new Set([...excluded,...before.ignored])],sourceFingerprint:digest(JSON.stringify(before))};
+        const run={version:1,...repo,runId,snapshotCommit,snapshotRef,createdAt:stamp(),excluded:[...new Set([...excluded,...before.ignored])],sourceFingerprint:digest(JSON.stringify(before)),sourceIndexHash:before.indexHash,sourceIndexContentHash,sourceContentFingerprint:digest(JSON.stringify({...before,indexHash:sourceIndexContentHash}))};
         atomicJson(this.runFile(runId),run);return run;
       } finally {if(fs.existsSync(index))fs.unlinkSync(index);}
     });
