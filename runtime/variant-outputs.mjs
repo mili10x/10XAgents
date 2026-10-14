@@ -45,7 +45,7 @@ const launchScript=`$ErrorActionPreference='Stop'\n[Console]::OutputEncoding=[Te
 
 export class VariantOutputCollector {
   constructor({orchestrator,executeCommand=execute,launchCheck,archiveDirectory}={}){this.core=orchestrator;this.execute=executeCommand;this.launchCheck=launchCheck;this.archiveDirectory=archiveDirectory;this.owned=new Set();this.closed=false;this.root=path.join(orchestrator.dataRoot,'outputs');fs.mkdirSync(this.root,{recursive:true});}
-  async command(...args){demand(!this.closed,'Output verification is closing');const pending=this.execute(...args);if(pending.child)this.owned.add(pending.child);try{return await pending;}finally{if(pending.child)this.owned.delete(pending.child);}}
+  async command(...args){demand(!this.closed,'Output verification is closing');const pending=this.execute(...args);if(pending.child)this.owned.add(pending.child);try{return await pending;}catch(error){const detail=String(error.stderr||error.stdout||error.message).trim().slice(0,12000);error.message=detail;error.stderr=detail;throw error;}finally{if(pending.child)this.owned.delete(pending.child);}}
   async close(){this.closed=true;await Promise.allSettled([...this.owned].map(child=>this.core.engine.stopProcess?.(child)));}
   async collect(task,agent){
     const checks=[];const actual=(await this.core.artifact(task)).value;
@@ -61,7 +61,9 @@ export class VariantOutputCollector {
       checks.push(isolationChecks(task));demand(process.platform==='win32'||this.launchCheck,'Windows variant checks are unavailable on this host');
       const project=safeFile(task.executionPath,task.outputSpec.projectFile),projectXml=fs.readFileSync(project,'utf8');demand(!/<(?:Exec|UsingTask|Import)\b/i.test(projectXml),'Custom external MSBuild execution needs separate review');
       const feed=path.join(this.core.dataRoot,'offline-restore-feed');fs.mkdirSync(feed,{recursive:true});const build=path.join(dir,'build');fs.mkdirSync(build,{recursive:true});
-      const obj=path.join(dir,'obj')+path.sep,isolatedBuild=[`-p:BaseIntermediateOutputPath=${obj}`,`-p:MSBuildProjectExtensionsPath=${obj}`];
+      // Writers may already have built locally. Keep their generated obj source out of the
+      // SDK Compile glob when the collector moves its own intermediate directory outside.
+      const obj=path.join(dir,'obj')+path.sep,isolatedBuild=[`-p:BaseIntermediateOutputPath=${obj}`,`-p:MSBuildProjectExtensionsPath=${obj}`,'-p:DefaultItemExcludes=**/obj/**'];
       await this.command('dotnet',['restore',project,'--source',feed,'--ignore-failed-sources','-r','win-x64','-p:SelfContained=false',...isolatedBuild],{cwd:task.executionPath,windowsHide:true,timeout:120000,maxBuffer:2*1024*1024});checks.push(check('offline restore','passed','Only existing SDK/cache and an empty local source; no package feed or installation'));
       await this.command('dotnet',['publish',project,'-c','Release','--no-restore','-r','win-x64','--self-contained','false','-o',build,'-p:PublishSingleFile=true','-p:PublishTrimmed=false',...isolatedBuild],{cwd:task.executionPath,windowsHide:true,timeout:120000,maxBuffer:2*1024*1024});
       const exe=safeFile(build,task.outputSpec.executable),binarySha=sha(fs.readFileSync(exe));checks.push(check('Windows build','passed',`Framework-dependent .NET 8 Windows executable; SHA256 ${binarySha}`));
