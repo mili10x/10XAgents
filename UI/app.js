@@ -3,7 +3,7 @@
   const root = document.getElementById('app');
   const modal = document.getElementById('modal');
   const PREF_KEY = '10xagents-presentation-v1';
-  const views = { overview: 'داشبورد', conversations: 'گفتگوها', projects: 'پروژه‌ها', project: 'فضای پروژه', roles: 'تیم ایجنت‌ها', accounts: 'حساب‌ها', github: 'GitHub' };
+  const views = { overview: 'داشبورد', conversations: 'گفتگوها', outputs: 'خروجی‌ها', projects: 'پروژه‌ها', project: 'فضای پروژه', roles: 'تیم ایجنت‌ها', accounts: 'حساب‌ها', github: 'GitHub' };
   const icons = {
     grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
     folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
@@ -35,7 +35,7 @@
     if (saved && views[saved.view]) pref.view = saved.view;
     if (typeof saved?.projectId === 'string') pref.projectId = saved.projectId;
     if (typeof saved?.conversationId === 'string') pref.conversationId = saved.conversationId;
-    if (['execution', 'tasks', 'document', 'team', 'activity', 'git'].includes(saved?.tab)) pref.tab = saved.tab;
+    if (['execution', 'outputs', 'tasks', 'document', 'team', 'activity', 'git'].includes(saved?.tab)) pref.tab = saved.tab;
   } catch {}
   // All operational data comes from the authenticated runtime. Preferences contain no missions or reviews.
   let state = { accounts: [], roles: [], projects: [], tasks: [], events: [], conversations: [], autonomousRuns: [], conversationCapabilities: {}, capabilities: {}, errors: [] };
@@ -49,6 +49,7 @@
   let chatSelection = { profileId: '', model: DEFAULT_MODEL, projectId: null, autoRun: false };
   let chatError = '', chatReading = false, chatSending = false, modelRequest = 0, recording = null, chatPrimed = false;
   const autonomousReceipts = new Map(), selectedAutonomousRuns = new Map(), autonomousCoordinators = new Map();
+  const outputFilters = {projectId:'',runId:'',query:''}, downloadingOutputs = new Set();
   const AUTO_RECEIPTS_KEY = '10xagents-autonomous-transport-receipts-v1';
   // Only transport correlation IDs survive a page reload; API state remains the authority for every run.
   try{for(const entry of arr(JSON.parse(sessionStorage.getItem(AUTO_RECEIPTS_KEY))))if(typeof entry.projectId==='string'&&/^[a-f0-9-]{36}$/i.test(entry.requestId))autonomousReceipts.set(entry.projectId,{requestId:entry.requestId,uncertain:true});}catch{}
@@ -120,8 +121,8 @@
     const scope = `${pref.view}:${pref.projectId}:${pref.tab}:${pref.conversationId}`;
     const scroll = root.dataset.scope === scope ? root.querySelector('.main-scroll')?.scrollTop || 0 : 0;
     const chatScroll=root.querySelector('.chat-messages'),chatTop=chatScroll?.scrollTop||0,chatBottom=chatScroll?chatScroll.scrollHeight-chatScroll.scrollTop-chatScroll.clientHeight<80:true;
-    const composerFocused=document.activeElement?.id==='chat-text',caret=composerFocused?document.activeElement.selectionStart:null;
-    const nav = [['overview','grid','داشبورد'], ['conversations','chat','گفتگوها'], ['projects','folder','پروژه‌ها'], ['roles','agents','ایجنت‌ها'], ['accounts','link','حساب‌ها'], ['github','github','GitHub']];
+    const focusedId=['chat-text','output-search'].includes(document.activeElement?.id)?document.activeElement.id:null,caret=focusedId?document.activeElement.selectionStart:null;
+    const nav = [['overview','grid','داشبورد'], ['conversations','chat','گفتگوها'], ['outputs','doc','خروجی‌ها'], ['projects','folder','پروژه‌ها'], ['roles','agents','ایجنت‌ها'], ['accounts','link','حساب‌ها'], ['github','github','GitHub']];
     root.innerHTML = `<div class="shell ${menuOpen ? 'nav-open' : ''}">
       <aside class="sidebar"><div class="brand"><span class="brand-mark">10X</span><div class="brand-text"><strong>10XAgents</strong><small>فضای کار خصوصی</small></div></div>
       ${btn('پروژه جدید', 'new-project', 'plus', 'workspace-chip', disabled('create_project'))}
@@ -129,11 +130,11 @@
       <div class="sidebar-bottom"><a class="profile-link" href="/legacy" title="مدیریت حساب‌ها">${ico('link')}<span><strong>مدیریت حساب‌ها</strong><small>گردش‌کار MultiSpace</small></span></a><div class="local-indicator"><i class="dot ${current() ? '' : 'offline'}"></i><span>${current() ? 'منبع متصل' : 'وضعیت تازه در دسترس نیست'}</span>${ico('lock')}</div></div></aside>
       <div class="main"><header class="topbar"><div class="breadcrumb"><button type="button" class="menu-toggle" data-act="menu" aria-label="باز کردن منو">${ico('menu')}</button>${ico(pref.view === 'project' ? 'folder' : 'grid')}<strong dir="auto">${esc(pref.view === 'project' ? p?.name || 'پروژه' : views[pref.view])}</strong></div><div class="top-actions"><span class="prototype-label">نسخه خصوصی</span><button type="button" class="live-badge ${current() ? 'connected' : 'stale'}" data-act="refresh" ${readBusy ? 'disabled' : ''} title="خواندن وضعیت">${ico('refresh')}<span>${loading ? 'خواندن…' : current() ? 'متصل' : 'قطع / کهنه'}</span><small>${date(state.readAt)}</small></button></div></header>
       ${connectionNotice()}${actionError ? `<div class="connection-alert" role="alert">${esc(actionError)}${btn('بستن', 'dismiss-error', 'close')}</div>` : ''}
-      <main class="content workspace-content">${pref.view === 'conversations' ? conversationsView() : pref.view === 'project' && p ? projectView(p) : `<div class="main-scroll overview-scroll">${pref.view === 'accounts' ? accountsView() : pref.view === 'roles' ? rolesView() : pref.view === 'github' ? githubView() : pref.view === 'projects' ? projectsView() : overviewView()}</div>`}</main>
+      <main class="content workspace-content">${pref.view === 'conversations' ? conversationsView() : pref.view === 'project' && p ? projectView(p) : `<div class="main-scroll overview-scroll">${pref.view === 'outputs' ? outputArchive() : pref.view === 'accounts' ? accountsView() : pref.view === 'roles' ? rolesView() : pref.view === 'github' ? githubView() : pref.view === 'projects' ? projectsView() : overviewView()}</div>`}</main>
       <footer class="workspace-footer"><span><i class="dot ${current() ? '' : 'offline'}"></i>${pending ? 'درخواست: ' + esc(pending) : 'وضعیت از API واقعی'}<b>·</b>${date(state.readAt)}</span><span>${ico('lock')}پایان پاسخ ≠ پذیرش نتیجه</span></footer></div></div>`;
     root.dataset.scope = scope; const scroller = root.querySelector('.main-scroll'); if (scroller) scroller.scrollTop = scroll;
     const chatNext=root.querySelector('.chat-messages');if(chatNext)chatNext.scrollTop=chatBottom?chatNext.scrollHeight:chatTop;
-    if(composerFocused){const input=root.querySelector('#chat-text');input?.focus();try{input?.setSelectionRange(caret,caret);}catch{}}
+    if(focusedId){const input=root.querySelector('#'+focusedId);input?.focus();try{input?.setSelectionRange(caret,caret);}catch{}}
     if (modal.open && modal.dataset.taskId) validateDiffModal();
   }
   function head(title, subtitle, actions = '') { return `<div class="overview-heading"><div><h1>${esc(title)}</h1><p>${esc(subtitle)}</p></div><div class="controls-row">${actions}</div></div>`; }
@@ -178,11 +179,11 @@
   function projectView(p) {
     const ts = tasksFor(p), active = ts.some(t => ['preparing','running'].includes(t.status));
     const run=autonomousRunFor(p),receipt=autonomousReceipts.get(p.id),hasReceipt=!!run||!!receipt;
-    const tabs = [['execution','اجرا و خروجی‌ها','spark'],['tasks','تسک‌ها','list'],['document','طرح و هدف','doc'],['team','تیم','agents'],['activity','رویدادها','activity'],['git','Git و ادغام','code']];
+    const tabs = [['execution','اجرا و خروجی‌ها','spark'],['outputs','خروجی‌ها','doc'],['tasks','تسک‌ها','list'],['document','طرح و هدف','doc'],['team','تیم','agents'],['activity','رویدادها','activity'],['git','Git و ادغام','code']];
     return `<div class="project-tabs" role="tablist" aria-label="پروژه‌ها">${state.projects.map(x => `<button type="button" role="tab" aria-selected="${x.id === p.id}" class="project-tab ${x.id === p.id ? 'active' : ''}" data-project="${esc(x.id)}">${ico('folder')}<span dir="auto">${esc(x.name)}</span></button>`).join('')}</div>
       <div class="workbench-head"><div class="project-identity"><span class="project-icon">${ico('folder')}</span><div><h1 dir="auto">${esc(p.name)}</h1><p class="project-meta code-label">${esc(p.path)}</p></div></div><div class="controls-row">${btn(hasReceipt?'وضعیت اجرای خودکار':'اجرای خودکار از هدف',hasReceipt?'autonomous-view':'autonomous-run','spark','primary',hasReceipt?false:disabled('autonomous_run')||active||!p.goal||!p.criteria||!defaultCoordinator(p),`data-project-id="${esc(p.id)}"`)}${canCreateAutonomousRun(p)?btn('اجرای تازه از هدف','autonomous-new-run','plus','',false,`data-project-id="${esc(p.id)}"`):''}<details class="manual-run-controls"><summary>اجرای دستی</summary><div class="controls-row">${btn('طرح با CoS','plan','spark','',disabled('plan') || active || !p.goal || !p.criteria,`data-project-id="${esc(p.id)}"`)}${btn('شروع اجرا','start','play','',disabled('start') || !p.plan?.approved || active || !arr(p.plan.tasks).length,`data-project-id="${esc(p.id)}"`)}</div></details></div></div>
       <div class="workspace-tabs"><div role="tablist" aria-label="نمای پروژه">${tabs.map(([id,label,icon]) => `<button type="button" class="tab ${pref.tab === id ? 'active' : ''}" role="tab" aria-selected="${pref.tab === id}" data-tab="${id}">${ico(icon)}${label}${id === 'tasks' ? `<span>${n(ts.length)}</span>` : ''}</button>`).join('')}</div><span class="workspace-status">${esc(run?autonomousStatus(run.status).label:planLabel(p.plan))}</span></div>
-      <div class="main-scroll project-scroll" role="tabpanel">${pref.tab === 'execution' ? autonomousView(p) : pref.tab === 'document' ? documentView(p) : pref.tab === 'team' ? rolesView(p) : pref.tab === 'activity' ? eventsView(p) : pref.tab === 'git' ? gitView(p) : projectTasks(p)}</div>`;
+      <div class="main-scroll project-scroll" role="tabpanel">${pref.tab === 'execution' ? `${btn('مشاهدهٔ خروجی‌ها · '+n(autonomousRunsFor(p).reduce((count,r)=>count+arr(r.outputs).length,0))+' فایل','output-project','doc','output-shortcut',false,`data-project-id="${esc(p.id)}"`)}${autonomousView(p)}` : pref.tab === 'outputs' ? outputArchive(p) : pref.tab === 'document' ? documentView(p) : pref.tab === 'team' ? rolesView(p) : pref.tab === 'activity' ? eventsView(p) : pref.tab === 'git' ? gitView(p) : projectTasks(p)}</div>`;
   }
   function projectTasks(p) {
     const all = tasksFor(p), filtered = all.filter(t => (taskFilter === 'all' || status(t).type === taskFilter) && (!search || `${t.title} ${t.id} ${accountName(owner(t))}`.toLowerCase().includes(search.toLowerCase())));
@@ -244,7 +245,44 @@
   }
   function outputCard(output,run) {
     const url=authenticatedOutputUrl(output),agent=arr(run.agents).find(a=>a.id===output.agentId),t=task(output.taskId);
-    return `<article class="autonomous-output"><header><span class="output-symbol">${ico(['report','run-report'].includes(output.kind)?'doc':'code')}</span><div><h3>${esc(output.title || output.filename || 'خروجی ثبت‌شده')}</h3><p>${esc(agent?.name || t&&taskRoleName(t) || output.agentId || 'عامل ثبت نشده')} · ${esc(output.kind || 'نوع ثبت نشده')}</p></div></header><p class="output-filename" dir="ltr">${esc(output.filename || 'نام فایل ثبت نشده')}</p><dl class="meta-list"><dt>Commit</dt><dd dir="ltr">${esc(output.commit || 'ثبت نشده')}</dd><dt>SHA-256</dt><dd dir="ltr">${esc(output.sha256 || 'ثبت نشده')}</dd></dl><div class="output-checks">${arr(output.checks).length?output.checks.map(c=>{const labels={passed:['پاس‌شده','green'],failed:['ناموفق','error'],unproven:['اثبات نشده','amber']},pair=labels[c.status]||[c.status||'نامشخص','amber'];return `<div class="output-check"><div><strong>${esc(c.name || 'بررسی ثبت‌شده')}</strong><span class="state-pill ${pair[1]}">${esc(pair[0])}</span></div><p>${esc(c.detail || 'جزئیات بررسی ثبت نشده است.')}</p></div>`;}).join(''):'<p class="source-note">بررسی قابل استناد برای این خروجی ثبت نشده است.</p>'}</div><footer>${url?`<a class="btn primary" href="${esc(url)}" download="${esc(output.filename || '')}">${ico('doc')}دریافت این خروجی</a>`:'<span class="error">لینک معتبر احراز‌شدهٔ خروجی ثبت نشده است.</span>'}${t?`<button type="button" class="btn small" data-task="${esc(t.id)}">تسک و شواهد</button>`:''}</footer></article>`;
+    return `<article class="autonomous-output"><header><span class="output-symbol">${ico(['report','run-report'].includes(output.kind)?'doc':'code')}</span><div><h3>${esc(output.title || output.filename || 'خروجی ثبت‌شده')}</h3><p>${esc(agent?.name || t&&taskRoleName(t) || output.agentId || 'عامل ثبت نشده')} · ${esc(output.kind || 'نوع ثبت نشده')}</p></div></header><p class="output-filename" dir="ltr">${esc(output.filename || 'نام فایل ثبت نشده')}</p><dl class="meta-list"><dt>Commit</dt><dd dir="ltr">${esc(output.commit || 'ثبت نشده')}</dd><dt>SHA-256</dt><dd dir="ltr">${esc(output.sha256 || 'ثبت نشده')}</dd></dl><div class="output-checks">${arr(output.checks).length?output.checks.map(c=>{const labels={passed:['پاس‌شده','green'],failed:['ناموفق','error'],unproven:['اثبات نشده','amber']},pair=labels[c.status]||[c.status||'نامشخص','amber'];return `<div class="output-check"><div><strong>${esc(c.name || 'بررسی ثبت‌شده')}</strong><span class="state-pill ${pair[1]}">${esc(pair[0])}</span></div><p>${esc(c.detail || 'جزئیات بررسی ثبت نشده است.')}</p></div>`;}).join(''):'<p class="source-note">بررسی قابل استناد برای این خروجی ثبت نشده است.</p>'}</div><footer>${url?`${outputButtons(output,run,false)}`:'<span class="error">لینک معتبر احراز‌شدهٔ خروجی ثبت نشده است.</span>'}${t?`<button type="button" class="btn small" data-task="${esc(t.id)}">تسک و شواهد</button>`:''}</footer></article>`;
+  }
+  const outputSize = value => value>=1048576?`${(value/1048576).toLocaleString('fa-IR',{maximumFractionDigits:1})} MiB`:`${n(Math.ceil(value/1024))} KiB`;
+  const outputType = o => o.kind==='run-report'?'گزارش JSON':o.kind==='run-bundle'?'بستهٔ همهٔ خروجی‌ها':/\.zip$/i.test(o.filename||'')?'ZIP':o.filename?.split('.').at(-1)?.toUpperCase()||'فایل';
+  function outputRecord(runId,outputId){const run=arr(state.autonomousRuns).find(r=>r.id===runId);return {run,output:run&&[...arr(run.outputs),...(run.bundle?[run.bundle]:[])].find(o=>o.id===outputId)};}
+  function outputAgent(o,r){return arr(r.agents).find(a=>a.id===o.agentId)?.name||task(o.taskId)&&taskRoleName(task(o.taskId))||o.agentId||'سیستم';}
+  function outputState(o){
+    if(o.availability?.status&&o.availability.status!=='available')return `<span class="state-pill error">${o.availability.status==='missing'?'فایل ناموجود':'فایل نامعتبر'}</span>`;
+    if(o.kind==='run-report')return '<span class="state-pill neutral">گزارش اجرا</span>';
+    const t=task(o.taskId);return accepted(t||{})?'<span class="state-pill green">پذیرش دستی</span>':`<span class="state-pill ${automaticallyVerified(t||{})?'green':'amber'}">${automaticallyVerified(t||{})?'بررسی خودکار پاس‌شده':'نیازمند بررسی'}</span><small class="output-quality">${automaticallyVerified(t||{})?'کیفیت: پذیرش دستی ثبت نشده':''}</small>`;
+  }
+  function outputButtons(o,r,small=true){const attrs=`data-run-id="${esc(r.id)}" data-output-id="${esc(o.id)}"`;return btn(downloadingOutputs.has(o.id)?'آماده‌سازی…':'دریافت','output-download','doc',small?'small':'primary',!current()||downloadingOutputs.has(o.id)||!!o.availability&&o.availability.status!=='available',attrs)+btn('جزئیات','output-details','list','small',false,attrs);}
+  function runDelivery(r,archive=false){
+    const final=arr(r.outputs).filter(o=>o.kind!=='run-report'),s=autonomousStatus(r.status),complete=r.status==='succeeded';
+    return `<div class="run-delivery"><div><strong>${complete?`${n(final.length)} خروجی نهایی تحویل شده`:`${n(final.length)} خروجی موجود · تحویل کامل نشده`}</strong><p>${esc(project(r.projectId)?.name||r.projectId)} · ${date(r.createdAt)} <span class="state-pill ${s.type}">${esc(s.label)}</span></p></div><div class="controls-row">${complete?btn('دریافت همه','output-bundle','doc','small primary',disabled('autonomous_bundle'),`data-run-id="${esc(r.id)}"`):''}${archive?'':btn('مشاهده در آرشیو','output-archive','folder','small',false,`data-run-id="${esc(r.id)}" data-project-id="${esc(r.projectId)}"`)}</div>${r.bundleError||r.error?`<p class="error delivery-error">${esc(r.bundleError||r.error)}</p>`:''}</div>`;
+  }
+  function conversationOutputs(c){
+    const runs=arr(state.autonomousRuns).filter(r=>r.conversationId===c.id&&r.projectId===c.projectId).sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt));
+    return runs.map(r=>`<section class="chat-message system chat-output-delivery" aria-label="خروجی‌های این اجرا"><header><span>${ico('doc')}خروجی‌های این اجرا</span><time>${date(r.updatedAt)}</time></header>${runDelivery(r)}<div class="chat-output-list">${arr(r.outputs).map(o=>`<article class="chat-output-file"><div><strong>${esc(o.title||o.filename)}</strong><p>${esc(outputAgent(o,r))} · ${esc(outputType(o))} · ${outputSize(o.size)}</p><small dir="ltr">${esc(o.filename)}</small></div><div class="controls-row">${outputButtons(o,r)}</div></article>`).join('')||'<p class="source-note">هنوز فایل نهایی ثبت نشده است؛ پاسخ مدل جای فایل خروجی را نمی‌گیرد.</p>'}</div><p class="source-note">بررسی خودکار فایل‌ها از پذیرش دستی کیفیت جداست.</p></section>`).join('');
+  }
+  function outputArchive(p=null){
+    const projectId=p?.id||outputFilters.projectId,runs=arr(state.autonomousRuns).filter(r=>!projectId||r.projectId===projectId).sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt));
+    if(outputFilters.runId&&!runs.some(r=>r.id===outputFilters.runId))outputFilters.runId='';
+    const shown=runs.filter(r=>!outputFilters.runId||r.id===outputFilters.runId),query=outputFilters.query.trim().toLowerCase();
+    const rows=shown.flatMap(r=>arr(r.outputs).map(o=>({r,o}))).filter(({r,o})=>!query||`${o.title} ${o.filename} ${outputAgent(o,r)} ${project(r.projectId)?.name}`.toLowerCase().includes(query));
+    return `${head('خروجی‌ها',p?`آرشیو فایل‌های نهایی ${p.name}`:'آرشیو خروجی‌های واقعی پروژه‌ها؛ فایل‌ها به همان اجرا و ایجنت متصل‌اند.')}
+      <div class="output-toolbar"><div class="field"><label for="output-search">جست‌وجوی خروجی</label><input id="output-search" type="search" value="${esc(outputFilters.query)}" placeholder="عنوان، فایل یا ایجنت"></div>${p?'':`<div class="field"><label for="output-project-filter">پروژه</label><select id="output-project-filter"><option value="">همهٔ پروژه‌ها</option>${state.projects.map(x=>`<option value="${esc(x.id)}" ${projectId===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></div>`}<div class="field"><label for="output-run-filter">اجرا</label><select id="output-run-filter"><option value="">همهٔ اجراها</option>${runs.map(r=>`<option value="${esc(r.id)}" ${outputFilters.runId===r.id?'selected':''}>${date(r.createdAt)} · ${esc(project(r.projectId)?.name||r.projectId)} · ${esc(autonomousStatus(r.status).label)}</option>`).join('')}</select></div></div>
+      <div class="archive-runs">${shown.map(r=>runDelivery(r,true)).join('')}</div>${section('فایل‌های ثبت‌شده',rows.length,rows.length?`<div class="data-scroll"><table class="data-table output-table"><thead><tr><th>خروجی / فایل</th><th>پروژه / ایجنت</th><th>اجرا</th><th>نوع / اندازه</th><th>بررسی</th><th>دریافت</th></tr></thead><tbody>${rows.map(({r,o})=>`<tr><td><strong>${esc(o.title||o.filename)}</strong><small dir="ltr">${esc(o.filename)}</small></td><td>${esc(project(r.projectId)?.name||r.projectId)}<small>${esc(outputAgent(o,r))}</small></td><td>${date(r.createdAt)}<small dir="ltr">${esc(r.id.slice(0,8))}</small></td><td>${esc(outputType(o))}<small dir="ltr">${outputSize(o.size)}</small></td><td>${outputState(o)}</td><td><div class="controls-row">${outputButtons(o,r)}</div></td></tr>`).join('')}</tbody></table></div>`:empty(query?'خروجی مطابق جست‌وجو یافت نشد.':'در این محدوده هنوز فایل نهایی ثبت نشده است.'))}<p class="source-note">آرشیو از سوابق سرور خوانده می‌شود. دانلود فایل به‌معنی پذیرش دستی کیفیت آن نیست.</p>`;
+  }
+  async function downloadOutput(o){
+    const url=authenticatedOutputUrl(o);if(!url)throw new Error('شناسه و مسیر خروجی معتبر نیست.');if(downloadingOutputs.has(o.id))return;
+    downloadingOutputs.add(o.id);render();
+    try{
+      const response=await fetch(url+'?verify=1',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(30000)});let result;try{result=await response.json();}catch{throw new Error('پاسخ بررسی فایل معتبر نبود.');}
+      if(!response.ok||!result.ok)throw new Error(result.error||'دریافت فایل ممکن نیست.');
+      if(result.data?.id!==o.id||result.data.taskId!==o.taskId||result.data.sha256!==o.sha256||result.data.size!==o.size)throw new Error('فایل با manifest انتخاب‌شده تطبیق ندارد؛ آرشیو را تازه بخوانید.');
+      const link=document.createElement('a');link.href=url;link.download=o.filename;link.hidden=true;document.body.append(link);link.click();link.remove();toast('فایل بررسی شد؛ دریافت آغاز شد.');
+    }finally{downloadingOutputs.delete(o.id);render();}
   }
   function autonomousView(p) {
     const runs=autonomousRunsFor(p),run=autonomousRunFor(p),receipt=autonomousReceipts.get(p.id),coordinator=run?.coordinatorProfileId||defaultCoordinator(p);
@@ -322,7 +360,7 @@
   function conversationMessages(c) {
     if(!c)return `<div class="chat-empty"><span class="chat-empty-icon">${ico('spark')}</span><h2>از اینجا شروع کنید</h2><p>حساب و مدل واقعی را انتخاب کنید، سؤال بپرسید یا هدف پروژه را توضیح دهید.</p><p>با انتخاب پروژه و اجازهٔ اجرا، نتیجه به کارهای واقعی همان پروژه متصل می‌شود.</p></div>`;
     if(!arr(c.messages).length)return '<div class="chat-empty"><h2>گفتگو ثبت شد</h2><p>اولین پیام را بنویسید یا پیوست را انتخاب کنید.</p></div>';
-    return c.messages.map(m=>`<article class="chat-message ${esc(m.role)}"><header><span>${m.role==='user'?'شما':m.role==='assistant'?'مغز سیستم':'رویداد سیستم'}</span><time>${date(m.createdAt)}</time><small>${esc(chatStatusLabel(m.status))}</small></header>${m.text?`<div class="message-text" dir="auto">${esc(m.text)}</div>`:m.status==='running'?'<p class="message-wait">در انتظار بخش بعدی پاسخ…</p>':''}${m.error?`<p class="error">${esc(m.error)}</p>`:''}${arr(m.attachments).length?`<div class="message-attachments">${m.attachments.map(attachedMedia).join('')}</div>`:''}${m.delegation?`<div class="message-delegation"><span>${esc(m.delegation.status==='running'?'واگذاری ثبت‌شده':chatStatusLabel(m.delegation.status))} · طرح ${n(m.delegation.planVersion)}</span>${project(m.delegation.projectId)?`<button type="button" data-project="${esc(m.delegation.projectId)}">مشاهدهٔ پروژه ${ico('chevron')}</button>`:''}${arr(m.delegation.taskIds).map(id=>{const t=task(id);return t?`<button type="button" data-task="${esc(id)}">${esc(t.title)} ${badge(t)}</button>`:`<span class="source-note">شناسهٔ کار ثبت‌شده: ${esc(id)}؛ وضعیت هنوز خوانده نشده است.</span>`;}).join('')}</div>`:''}</article>`).join('');
+    return c.messages.map(m=>`<article class="chat-message ${esc(m.role)}"><header><span>${m.role==='user'?'شما':m.role==='assistant'?'مغز سیستم':'رویداد سیستم'}</span><time>${date(m.createdAt)}</time><small>${esc(chatStatusLabel(m.status))}</small></header>${m.text?`<div class="message-text" dir="auto">${esc(m.text)}</div>`:m.status==='running'?'<p class="message-wait">در انتظار بخش بعدی پاسخ…</p>':''}${m.error?`<p class="error">${esc(m.error)}</p>`:''}${arr(m.attachments).length?`<div class="message-attachments">${m.attachments.map(attachedMedia).join('')}</div>`:''}${m.delegation?`<div class="message-delegation"><span>${esc(m.delegation.status==='running'?'واگذاری ثبت‌شده':chatStatusLabel(m.delegation.status))} · طرح ${n(m.delegation.planVersion)}</span>${project(m.delegation.projectId)?`<button type="button" data-project="${esc(m.delegation.projectId)}">مشاهدهٔ پروژه ${ico('chevron')}</button>`:''}${arr(m.delegation.taskIds).map(id=>{const t=task(id);return t?`<button type="button" data-task="${esc(id)}">${esc(t.title)} ${badge(t)}</button>`:`<span class="source-note">شناسهٔ کار ثبت‌شده: ${esc(id)}؛ وضعیت هنوز خوانده نشده است.</span>`;}).join('')}</div>`:''}</article>`).join('')+conversationOutputs(c);
   }
   function conversationActivity(c) {
     if(!c)return '';const ids=new Set(arr(c.messages).flatMap(m=>arr(m.delegation?.taskIds))),tasks=state.tasks.filter(t=>ids.has(t.id));
@@ -338,7 +376,7 @@
   function updateChatView() {
     if(pref.view!=='conversations'||!root.querySelector('.chat-shell'))return;
     const c=chatConversation(),d=chatDraft(),list=root.querySelector('.conversation-items');if(list)list.innerHTML=conversationList();
-    const messages=root.querySelector('.chat-messages'),signature=JSON.stringify(c?.messages||[]);
+    const messages=root.querySelector('.chat-messages'),signature=JSON.stringify([c?.messages||[],arr(state.autonomousRuns).filter(r=>r.conversationId===c?.id&&r.projectId===c?.projectId).map(r=>({id:r.id,status:r.status,outputs:r.outputs,bundleError:r.bundleError,error:r.error}))]);
     if(messages&&messages.dataset.signature!==signature){const atBottom=messages.scrollHeight-messages.scrollTop-messages.clientHeight<80,top=messages.scrollTop;messages.innerHTML=conversationMessages(c);messages.dataset.signature=signature;messages.scrollTop=atBottom?messages.scrollHeight:top;}
     const activity=root.querySelector('.chat-live-activity');if(activity)activity.innerHTML=conversationActivity(c);
     const stateEl=root.querySelector('.chat-state');if(stateEl)stateEl.textContent=c?chatStatusLabel(c.status):'حساب، مدل و زمینه را انتخاب کنید';
@@ -591,6 +629,16 @@
     clearTimeout(request.timer); nativeRequests.delete(result.reqId); request.resolve(result);
   });
   async function handleAction(action,el) {
+    if(action==='output-project'){pref.projectId=el.dataset.projectId;pref.view='project';pref.tab='outputs';outputFilters.runId='';savePref();render();return;}
+    if(action==='output-archive'){outputFilters.projectId=el.dataset.projectId||'';outputFilters.runId=el.dataset.runId||'';outputFilters.query='';pref.view='outputs';savePref();render();return;}
+    if(action==='output-download'||action==='output-details'){
+      const {run,output}=outputRecord(el.dataset.runId,el.dataset.outputId);if(!run||!output)throw new Error('خروجی در وضعیت فعلی آرشیو یافت نشد.');
+      if(action==='output-download')await downloadOutput(output);else showModal('جزئیات خروجی',outputCard(output,run)+'<p class="source-note">'+esc(run.successScope||'پذیرش کیفیت هنوز ثبت نشده است.')+'</p>',btn('بستن','close','close'));return;
+    }
+    if(action==='output-bundle'){
+      const run=arr(state.autonomousRuns).find(r=>r.id===el.dataset.runId);if(!run||run.status!=='succeeded')throw new Error('این اجرا هنوز تحویل کامل ندارد.');
+      const bundle=await requestAction('autonomous_bundle',{runId:run.id});await refreshState(true);await downloadOutput(bundle);return;
+    }
     if(action.startsWith('chat-')){try{await handleChatAction(action,el);}catch(e){chatError=e.message;render();}return;}
     const p=project(el.dataset.projectId),t=task(el.dataset.taskId);
     if(action==='autonomous-run'){await startAutonomous(p);return;}
@@ -658,22 +706,25 @@
   }
   document.addEventListener('click',event=>{
     const el=event.target.closest('button');if(!el||el.disabled)return;
-    if(el.dataset.view){setView(el.dataset.view);return;}
+    if(el.dataset.view){if(el.dataset.view==='outputs'){outputFilters.projectId='';outputFilters.runId='';outputFilters.query='';}setView(el.dataset.view);return;}
     if(el.dataset.autonomousRun){selectedAutonomousRuns.set(el.dataset.projectId,el.dataset.autonomousRun);render();return;}
     if(el.dataset.conversation){selectConversation(el.dataset.conversation).catch(e=>{chatError=e.message;render();});return;}
     if(el.dataset.project){openProject(el.dataset.project);return;}
     if(el.dataset.tab){pref.tab=el.dataset.tab;savePref();render();return;}
     if(el.dataset.filter){taskFilter=el.dataset.filter;render();return;}
-    if(el.dataset.task){const t=task(el.dataset.task);if(!t)return;if(pref.view!=='project'||pref.projectId!==t.projectId)openProject(t.projectId,t.id);else{selectedTaskId=t.id;render();}return;}
+    if(el.dataset.task){if(modal.open)closeModal();const t=task(el.dataset.task);if(!t)return;if(pref.view!=='project'||pref.projectId!==t.projectId)openProject(t.projectId,t.id);else{selectedTaskId=t.id;render();}return;}
     if(el.dataset.act)handleAction(el.dataset.act,el).catch(e=>{actionError=e.message;render();});
   });
   document.addEventListener('input',event=>{
     if(event.target.id==='chat-text'){const d=chatDraft();if(d.text!==event.target.value&&!d.unknown)d.requestId=null;d.text=event.target.value;updateChatView();return;}
+    if(event.target.id==='output-search'){outputFilters.query=event.target.value;render();return;}
     if(event.target.id==='project-repo-search'){renderProjectRepos();return;}
     if(event.target.id!=='task-search')return;search=event.target.value;const caret=event.target.selectionStart;render();const input=document.getElementById('task-search');input?.focus();try{input?.setSelectionRange(caret,caret);}catch{}
   });
   document.addEventListener('change',event=>{
     const id=event.target.id;
+    if(id==='output-project-filter'){outputFilters.projectId=event.target.value;outputFilters.runId='';render();return;}
+    if(id==='output-run-filter'){outputFilters.runId=event.target.value;render();return;}
     if(id==='autonomous-coordinator'){const p=project(event.target.dataset.projectId);if(p&&!autonomousReceipts.has(p.id)&&!autonomousRunFor(p)&&account(event.target.value)?.provider==='codex')autonomousCoordinators.set(p.id,event.target.value);render();return;}
     if(id==='project-source'){updateProjectSource();if(event.target.value==='github')readProjectRepos();return;}
     if(id==='project-github'){const form=modal.querySelector('#project-form');form.dataset.repository=event.target.value;form.elements.source.value=event.target.value?'github':'local';updateProjectSource();return;}

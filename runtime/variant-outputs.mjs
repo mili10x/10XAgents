@@ -79,5 +79,35 @@ export class VariantOutputCollector {
     const outputId=randomUUID(),bytes=fs.readFileSync(emitted),stored=path.join(dir,outputId+'-'+filename);fs.copyFileSync(emitted,stored);const output={id:outputId,outputId,taskId:task.id,agentId:agent.id,title:task.title,kind,filename,url:`/api/outputs/${task.id}/${outputId}`,sha256:sha(bytes),commit:committed.head,checks,path:stored,size:bytes.length};
     task.verification={status:checks.some(c=>c.status!=='passed')?'failed':'passed',kind:'automated-output',revision:OUTPUT_CHECK_REVISION,commit:committed.head,artifactDigest:committed.digest,checks};return output;
   }
-  verifyDownload(output){const file=safeFile(path.join(this.root,output.taskId),path.basename(output.path));demand(sha(fs.readFileSync(file))===output.sha256,'Collected output content changed; download blocked');return file;}
+  availability(output){try{const file=safeFile(path.join(this.root,output.taskId),path.basename(output.path));return fs.statSync(file).size===output.size?{status:'available'}:{status:'invalid',error:'اندازهٔ فایل با خروجی ثبت‌شده مطابقت ندارد.'};}catch{return {status:'missing',error:'فایل خروجی در آرشیو موجود یا قابل دسترسی نیست.'};}}
+  verifyDownload(output){
+    let file;try{file=safeFile(path.join(this.root,output.taskId),path.basename(output.path));}catch(error){if(error.code==='ENOENT')throw new ActionError('فایل خروجی در آرشیو یافت نشد.',404);throw new ActionError('فایل خروجی در آرشیو قابل دسترسی نیست.',409);}
+    demand(fs.statSync(file).size===output.size&&sha(fs.readFileSync(file))===output.sha256,'محتوای فایل با هش خروجی ثبت‌شده مطابقت ندارد؛ دریافت متوقف شد.');return file;
+  }
+  async bundle(run){
+    demand(run.status==='succeeded'&&run.taskIds.length>0,'بستهٔ کامل فقط برای اجرای موفق آماده می‌شود.');
+    const outputs=run.outputs.filter(o=>o.kind!=='run-report').sort((a,b)=>a.id.localeCompare(b.id)),report=run.outputs.find(o=>o.kind==='run-report');
+    demand(outputs.length===run.taskIds.length&&new Set(outputs.map(o=>o.taskId)).size===run.taskIds.length&&outputs.every(o=>run.taskIds.includes(o.taskId)&&this.core.task(o.taskId).verification?.status==='passed')&&report,'فایل‌های نهایی یا گزارش این اجرا کامل نیست.');
+    const items=[...outputs,report],sources=items.map(o=>({item:o,file:this.verifyDownload(o)}));
+    const signature=sha(JSON.stringify({runId:run.id,files:items.map(o=>({id:o.id,sha256:o.sha256,size:o.size,filename:o.filename}))}));
+    if(run.bundle?.signature===signature){this.verifyDownload(run.bundle);return run.bundle;}
+    const dir=path.join(this.root,run.id);fs.mkdirSync(dir,{recursive:true});const stage=fs.mkdtempSync(path.join(dir,'bundle-stage-'));
+    const id=randomUUID(),filename=`10XAgents-${run.id.slice(0,8)}-outputs.zip`,stored=path.join(dir,id+'-'+filename);
+    try{
+      const files=[];
+      for(const {item:o,file} of sources){
+        demand(o.filename===path.basename(o.filename)&&!/[<>:"/\\|?*\x00-\x1f]/.test(o.filename),'نام فایل خروجی برای بسته‌بندی معتبر نیست.');
+        const relative=o.kind==='run-report'?'autonomous-run-report.json':`agents/${o.taskId}/${o.filename}`,destination=path.join(stage,...relative.split('/'));
+        fs.mkdirSync(path.dirname(destination),{recursive:true});fs.copyFileSync(file,destination);demand(sha(fs.readFileSync(destination))===o.sha256,'فایل هنگام بسته‌بندی تغییر کرد.');
+        const agent=run.agents.find(a=>a.id===o.agentId);files.push({path:relative,outputId:o.id,taskId:o.taskId,agentId:o.agentId,agent:agent?.name||o.agentId,profileId:agent?.profileId,title:o.title,kind:o.kind,size:o.size,sha256:o.sha256,commit:o.commit});
+      }
+      fs.writeFileSync(path.join(stage,'manifest.json'),JSON.stringify({runId:run.id,projectId:run.projectId,conversationId:run.conversationId,status:run.status,source:run.source,successScope:run.successScope,files},null,2));
+      if(this.archiveDirectory)await this.archiveDirectory(stage,stored);else{
+        const script=path.join(dir,'archive-bundle.ps1');fs.writeFileSync(script,"$ErrorActionPreference='Stop'\nAdd-Type -AssemblyName System.IO.Compression\nAdd-Type -AssemblyName System.IO.Compression.FileSystem\n$root=[IO.Path]::GetFullPath($env:TENX_ARCHIVE_SOURCE)\n$archive=[IO.Compression.ZipFile]::Open($env:TENX_ARCHIVE_FILE,[IO.Compression.ZipArchiveMode]::Create)\ntry {Get-ChildItem -LiteralPath $root -File -Recurse | ForEach-Object {$entry=$_.FullName.Substring($root.Length+1).Replace('\\','/'); [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$_.FullName,$entry) | Out-Null}} finally {$archive.Dispose()}\n");
+        await this.command('powershell.exe',['-NoProfile','-NonInteractive','-File',script],{windowsHide:true,timeout:30000,maxBuffer:1024*1024,env:{...process.env,TENX_ARCHIVE_SOURCE:stage,TENX_ARCHIVE_FILE:stored}});
+      }
+      for(const o of items)this.verifyDownload(o);
+      return {id,outputId:id,taskId:run.id,agentId:run.agents[0]?.id,title:'همهٔ خروجی‌های این اجرا',kind:'run-bundle',filename,url:`/api/outputs/${run.id}/${id}`,sha256:sha(fs.readFileSync(stored)),size:fs.statSync(stored).size,path:stored,signature,createdAt:new Date().toISOString(),checks:[],commit:run.source?.snapshotCommit};
+    }finally{demand(fs.realpathSync(stage).toLowerCase().startsWith((fs.realpathSync(dir)+path.sep).toLowerCase()),'Bundle staging escaped the output directory');fs.rmSync(stage,{recursive:true,force:true});}
+  }
 }
