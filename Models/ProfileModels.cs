@@ -28,10 +28,10 @@ namespace TenXMultiSpace.Models
         public string Notes { get; set; } = string.Empty;
 
         [JsonProperty("defaultWorkspace")]
-        public string DefaultWorkspace { get; set; } = @"E:\project-library-v1\projects";
+        public string DefaultWorkspace { get; set; } = string.Empty;
 
         [JsonProperty("shareSkillsAndMcp")]
-        public bool ShareSkillsAndMcp { get; set; } = true;
+        public bool ShareSkillsAndMcp { get; set; } = false;
 
         [JsonProperty("createdAt")]
         public string CreatedAt { get; set; } = DateTime.Now.ToString("yyyy-MM-dd HH:mm");

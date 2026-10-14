@@ -42,15 +42,15 @@ export function validatePlan(value, roles) {
 }
 
 export class Orchestrator {
-  constructor({dataRoot,storageRoot=process.env.TENX_MULTISPACE_ROOT || 'E:\\project-library-v1\\projects\\21-10X-MultiSpace',engine,worktrees,refreshInterval=2500}={}) {
+  constructor({dataRoot,storageRoot,engine,worktrees,refreshInterval=2500}={}) {
     demand(path.isAbsolute(dataRoot||''),'Absolute private data root is required');
-    this.dataRoot=path.resolve(dataRoot); this.storageRoot=storageRoot; fs.mkdirSync(this.dataRoot,{recursive:true});
+    this.dataRoot=path.resolve(dataRoot); this.storageRoot=path.resolve(storageRoot||path.join(this.dataRoot,'accounts')); fs.mkdirSync(this.dataRoot,{recursive:true});
     this.lockFile=path.join(this.dataRoot,'runtime.lock'); this.acquireLock();
     this.stateFile=path.join(this.dataRoot,'state.json');
     this.state=fs.existsSync(this.stateFile)?JSON.parse(fs.readFileSync(this.stateFile,'utf8')):{version:1,roles:[{id:'cos',name:'CoS',description:'Read-only goal planning',profileId:null},{id:'coder',name:'Developer',description:'Implement the scoped task',profileId:null},{id:'reviewer',name:'Reviewer',description:'Independent review work',profileId:null}],projects:[],tasks:[],events:[]};
     this.state.repositoryImports ||= [];for(const receipt of this.state.repositoryImports)if(receipt.status==='cloning'){receipt.status='unknown_delivery';receipt.error='Runtime restarted during clone; inspect retained destination without automatic retry.';}
     this.worktrees=worktrees || new WorktreeManager({root:path.join(this.dataRoot,'worktrees')});
-    this.engine=engine || new MultiSpaceUnifyEngine({stateDbPath:path.join(this.dataRoot,'dispatch.db'),storageRoot,worktrees:this.worktrees});
+    this.engine=engine || new MultiSpaceUnifyEngine({stateDbPath:path.join(this.dataRoot,'dispatch.db'),storageRoot:this.storageRoot,worktrees:this.worktrees});
     this.closed=false; this.refreshing=false; this.scheduling=false; this.preparing=new Set();this.dispatching=new Set();this.pending=new Set(); this.githubCli=false;this.actionTail=Promise.resolve();
     for(const project of this.state.projects) if(project.scheduler)project.scheduler.enabled=false;
     for(const task of this.state.tasks)if(active.has(task.status)){ task.status='unknown_delivery'; task.error='Runtime restarted; inspect exact request receipt. No automatic resend.'; this.event(task,'recovery',task.error); }
@@ -90,7 +90,7 @@ export class Orchestrator {
   }
   snapshot() {
     let accounts=[],errors=[]; try {accounts=this.accounts();}catch(e){errors.push('Accounts unavailable: '+e.message);}
-    const imported=this.imported(); return {ok:true,version:'0.3.0',readAt:now(),accounts,roles:this.state.roles,projects:[...this.state.projects,...imported.projects],tasks:[...this.state.tasks,...imported.tasks],autonomousRuns:this.autonomous?.snapshot()||[],events:this.state.events.slice(-300),capabilities:{planning:true,autonomousCoS:!!this.autonomous,isolatedWrite:true,manualReview:true,privateIntegration:true,cancelOwnedCodex:true,cancelAntigravity:false,githubCli:this.githubCli,githubToken:!!process.env.TENX_GITHUB_TOKEN,legacyAccountManagement:true},errors:[...errors,...imported.errors]};
+    const imported=this.imported(); return {ok:true,version:'0.3.0',readAt:now(),accounts,roles:this.state.roles,projects:[...this.state.projects,...imported.projects],tasks:[...this.state.tasks,...imported.tasks],autonomousRuns:this.autonomous?.snapshot()||[],events:this.state.events.slice(-300),capabilities:{planning:true,autonomousCoS:!!this.autonomous,isolatedWrite:true,manualReview:true,privateIntegration:true,cancelOwnedCodex:true,cancelAntigravity:false,githubCli:this.githubCli,githubToken:!!process.env.TENX_GITHUB_TOKEN,accountManagement:true},errors:[...errors,...imported.errors]};
   }
   action(input) {const result=this.actionTail.then(()=>this.performAction(input));this.actionTail=result.catch(()=>{});return result;}
   delegateFromConversation(input) {const result=this.actionTail.then(()=>this.applyConversationPlan(input));this.actionTail=result.catch(()=>{});return result;}

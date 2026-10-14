@@ -791,7 +791,7 @@
       <div class="form-group">
         <label>پوشه پروژه پیش‌فرض (Default Workspace)</label>
         <div class="input-with-btn">
-          <input type="text" class="form-input" id="profWorkspace" value="E:\project-library-v1\projects" />
+          <input type="text" class="form-input" id="profWorkspace" value="" />
           <button class="btn btn-sm" type="button" onclick="pickWorkspaceFolder()">📁 انتخاب</button>
         </div>
       </div>
@@ -843,7 +843,7 @@
 
       <div class="form-group">
         <label>مسیر پروژه (Project Workspace)</label>
-        <input type="text" class="form-input" id="unifyProjectPath" style="direction:ltr;" value="E:\project-library-v1\projects\21-10X-MultiSpace" />
+        <input type="text" class="form-input" id="unifyProjectPath" style="direction:ltr;" value="" />
       </div>
 
       <div class="form-group">
@@ -1154,7 +1154,7 @@
       document.getElementById('profAppKind').value = existing ? existing.appKind : 'codex';
       document.getElementById('profName').value = existing ? existing.name : '';
       document.getElementById('profNotes').value = existing ? (existing.notes || '') : '';
-      document.getElementById('profWorkspace').value = existing ? (existing.defaultWorkspace || 'E:\\project-library-v1\\projects') : 'E:\\project-library-v1\\projects';
+      document.getElementById('profWorkspace').value = existing ? (existing.defaultWorkspace || '') : '';
       document.getElementById('profColor').value = existing ? (existing.colorHex || '#6366f1') : '#6366f1';
       document.getElementById('profShareSkills').checked = existing ? !!existing.shareSkillsAndMcp : true;
       document.getElementById('profileModal').classList.add('open');

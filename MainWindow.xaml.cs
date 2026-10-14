@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Forms;
@@ -11,13 +12,15 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using TenXMultiSpace.Models;
 using TenXMultiSpace.Services;
+using TenXAccess.Core;
 
 namespace TenXMultiSpace
 {
     public partial class MainWindow : Window
     {
         private IsolationEngine? _accountEngine;
-        private IsolationEngine _engine => _accountEngine ??= new IsolationEngine();
+        private IsolationEngine _engine => _accountEngine ??= new IsolationEngine(_dataRoot);
+        private readonly SemaphoreSlim _accountInput = new(1,1);
         private NotifyIcon? _trayIcon;
         private Process? _runtime;
         private int _runtimePort;
@@ -66,6 +69,7 @@ namespace TenXMultiSpace
         {
             try
             {
+                await Task.Run(()=>SiteManager.Configure(_dataRoot));
                 var hwnd=new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
                 ShowWindow(hwnd,1);SetForegroundWindow(hwnd);WindowState=WindowState.Normal;Activate();
                 File.AppendAllText(_startupLog,"Native window ready "+hwnd+Environment.NewLine);
@@ -74,9 +78,9 @@ namespace TenXMultiSpace
                 var launch=Path.Combine(_dataRoot,$"host-launch-{Environment.ProcessId}.json");
                 if(File.Exists(launch)) File.Delete(launch);
                 var psi=new ProcessStartInfo(node){WorkingDirectory=AppContext.BaseDirectory,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
-                foreach(var arg in new[]{Path.Combine(AppContext.BaseDirectory,"runtime","server.mjs"),"--port","0","--data-root",_dataRoot,"--launch-file",launch}) psi.ArgumentList.Add(arg);
+                foreach(var arg in new[]{Path.Combine(AppContext.BaseDirectory,"runtime","server.mjs"),"--port","0","--data-root",_dataRoot,"--launch-file",launch,"--native-accounts"}) psi.ArgumentList.Add(arg);
                 _runtime=Process.Start(psi)??throw new InvalidOperationException("موتور 10XAgents شروع نشد.");
-                _runtime.OutputDataReceived+=(_,a)=>{ /* Do not log runtime output; it may contain private task content. */ };
+                _runtime.OutputDataReceived+=async(_,a)=>{if(a.Data!=null)await HandleAccountRequest(a.Data);};
                 _runtime.ErrorDataReceived+=(_,a)=>{if(!string.IsNullOrWhiteSpace(a.Data)) File.AppendAllText(_startupLog,"Runtime: "+a.Data+Environment.NewLine);};
                 _runtime.BeginOutputReadLine();_runtime.BeginErrorReadLine();
                 for(var n=0;n<200&&!File.Exists(launch);n++)
@@ -136,6 +140,66 @@ namespace TenXMultiSpace
         {
             if(Uri.TryCreate(value,UriKind.Absolute,out var uri)&&uri.Scheme=="https")
                 try{Process.Start(new ProcessStartInfo(value){UseShellExecute=true});}catch{ }
+        }
+        private async Task HandleAccountRequest(string line)
+        {
+            JObject request;
+            try{request=JObject.Parse(line);}catch{return;}
+            var requestType=request["type"]?.ToString();
+            if((requestType!="tenx:account_request"&&requestType!="tenx:access_request")||!Guid.TryParse(request["id"]?.ToString(),out var requestId))return;
+            bool ok=false;object? data=null;string? error=null;
+            try
+            {
+                var action=request["action"]?.ToString();
+                var payload=request["payload"] as JObject ?? new JObject();
+                var profileId=payload["profileId"]?.ToString()??"";
+                if(requestType=="tenx:access_request")
+                {
+                    data=await AccessController.HandleAsync(action,payload);
+                    ok=true;
+                }
+                else switch(action)
+                {
+                    case "get_overview": data=await Task.Run(()=>_engine.GetSystemOverview());ok=true;break;
+                    case "save_profile":
+                    {
+                        var profile=payload["profile"]?.ToObject<IsolatedProfile>()??throw new InvalidDataException("اطلاعات حساب نامعتبر است.");
+                        var result=await Task.Run(()=>_engine.SaveProfile(profile));ok=result.ok;
+                        data=new {message=result.message,profile=result.profile};error=ok?null:result.message;break;
+                    }
+                    case "isolated_oauth_login":
+                    {
+                        var result=await Task.Run(()=>_engine.StartDirectIsolatedOAuthLogin(profileId));ok=result.ok;
+                        data=new {message=result.message};error=ok?null:result.message;break;
+                    }
+                    case "launch_profile":
+                    {
+                        var result=await Task.Run(()=>_engine.LaunchProfile(profileId));ok=result.ok;
+                        data=new {message=result.message,pid=result.pid};error=ok?null:result.message;break;
+                    }
+                    case "focus_profile":
+                    {
+                        var result=_engine.FocusProfileWindow(profileId);ok=result.ok;
+                        data=new {message=result.message};error=ok?null:result.message;break;
+                    }
+                    case "stop_profile":
+                    {
+                        var result=await Task.Run(()=>_engine.StopProfile(profileId));ok=result.ok;
+                        data=new {message=result.message};error=ok?null:result.message;break;
+                    }
+                    case "open_folder": _engine.OpenProfileFolder(profileId);data=new {message="پوشهٔ حساب باز شد."};ok=true;break;
+                    default: error="عملیات حساب مجاز نیست.";break;
+                }
+            }
+            catch(Exception ex){error=ex.Message;}
+            try
+            {
+                var response=JsonConvert.SerializeObject(new{type=requestType=="tenx:access_request"?"tenx:access_result":"tenx:account_result",id=requestId.ToString(),ok,data,error});
+                await _accountInput.WaitAsync();
+                try{if(_runtime is {HasExited:false})await _runtime.StandardInput.WriteLineAsync(response);}
+                finally{_accountInput.Release();}
+            }
+            catch{ /* The runtime may already be closing. */ }
         }
         private async void MainWindow_Closing(object? sender,System.ComponentModel.CancelEventArgs e)
         {
@@ -283,7 +347,7 @@ namespace TenXMultiSpace
                         {
                             Description = "انتخاب پوشه پروژه پیش‌فرض (Workspace)",
                             UseDescriptionForTitle = true,
-                            SelectedPath = @"E:\project-library-v1\projects"
+                            SelectedPath = _dataRoot
                         };
                         var dr = dialog.ShowDialog();
                         string picked = dr == System.Windows.Forms.DialogResult.OK ? dialog.SelectedPath : string.Empty;

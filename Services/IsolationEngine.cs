@@ -70,21 +70,13 @@ namespace TenXMultiSpace.Services
             };
         }
 
-        public IsolationEngine()
+        public IsolationEngine(string dataRoot)
         {
             _hostUserProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             _hostAppData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             _hostLocalAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
-            string preferredLibraryRoot = @"E:\project-library-v1\projects\21-10X-MultiSpace";
-            if (Directory.Exists(@"E:\project-library-v1\projects"))
-            {
-                _storageRoot = preferredLibraryRoot;
-            }
-            else
-            {
-                _storageRoot = Path.Combine(_hostLocalAppData, "10XMultiSpace");
-            }
+            _storageRoot = Path.Combine(Path.GetFullPath(dataRoot), "accounts");
 
             _profilesDir = Path.Combine(_storageRoot, "profiles");
             _profilesJsonPath = Path.Combine(_storageRoot, "profiles.json");
@@ -94,75 +86,12 @@ namespace TenXMultiSpace.Services
             Directory.CreateDirectory(_profilesDir);
 
             LoadQuotaCacheFromDisk();
-            EnsureDefaultProfilesSeeded();
+            if (!File.Exists(_profilesJsonPath)) SaveProfilesInternal(new List<IsolatedProfile>());
             EnsureAntigravityQuotasFresh();
         }
 
         public string StorageRoot => _storageRoot;
         public string ProfilesDir => _profilesDir;
-
-        private void EnsureDefaultProfilesSeeded()
-        {
-            lock (_lock)
-            {
-                if (File.Exists(_profilesJsonPath))
-                    return;
-
-                var defaults = new List<IsolatedProfile>
-                {
-                    new IsolatedProfile
-                    {
-                        Id = "codex-acc-1",
-                        Name = "Codex — حساب اول (شخصی / اصلی)",
-                        AppKind = "codex",
-                        ColorHex = "#10b981",
-                        AccountHint = "حساب اول ChatGPT / OpenAI",
-                        Notes = "ایزوله کامل با CODEX_HOME و دیتابیس مستقل",
-                        DefaultWorkspace = @"E:\project-library-v1\projects",
-                        ShareSkillsAndMcp = true
-                    },
-                    new IsolatedProfile
-                    {
-                        Id = "codex-acc-2",
-                        Name = "Codex — حساب دوم (کاری / تیم)",
-                        AppKind = "codex",
-                        ColorHex = "#06b6d4",
-                        AccountHint = "حساب دوم ChatGPT Plus / Team",
-                        Notes = "اجرای همزمان در کنار کدکس اول بدون تداخل نشست",
-                        DefaultWorkspace = @"E:\project-library-v1\projects",
-                        ShareSkillsAndMcp = true
-                    },
-                    new IsolatedProfile
-                    {
-                        Id = "agy-acc-1",
-                        Name = "Antigravity — حساب اول (گوگل ۱)",
-                        AppKind = "antigravity",
-                        ColorHex = "#6366f1",
-                        AccountHint = "حساب اول Google Workspace / Gmail",
-                        Notes = "ایزوله کامل با توکن فایل‌محور و پورت مستقل",
-                        DefaultWorkspace = @"E:\project-library-v1\projects",
-                        ShareSkillsAndMcp = true
-                    },
-                    new IsolatedProfile
-                    {
-                        Id = "agy-acc-2",
-                        Name = "Antigravity — حساب دوم (گوگل ۲)",
-                        AppKind = "antigravity",
-                        ColorHex = "#ec4899",
-                        AccountHint = "حساب دوم Google / پروژه مجزا",
-                        Notes = "اجرای همزمان در کنار آنتی‌گراویتی اصلی با اسکیل‌های مشترک 10X",
-                        DefaultWorkspace = @"E:\project-library-v1\projects",
-                        ShareSkillsAndMcp = true
-                    }
-                };
-
-                SaveProfilesInternal(defaults);
-                foreach (var p in defaults)
-                {
-                    EnsureProfileProvisioned(p);
-                }
-            }
-        }
 
         public List<IsolatedProfile> LoadProfiles()
         {
@@ -186,7 +115,9 @@ namespace TenXMultiSpace.Services
         private void SaveProfilesInternal(List<IsolatedProfile> profiles)
         {
             string json = JsonConvert.SerializeObject(profiles, Formatting.Indented);
-            File.WriteAllText(_profilesJsonPath, json, Utf8NoBom);
+            var tmp = _profilesJsonPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(tmp, json, Utf8NoBom);
+            File.Move(tmp, _profilesJsonPath, true);
         }
 
         public string GetProfileRootPath(string profileId)
@@ -447,31 +378,13 @@ namespace TenXMultiSpace.Services
             string agyExe = ResolveAntigravityBinary(false);
             string agyIdeExe = ResolveAntigravityBinary(true);
 
-            string hostCodexDir = Path.Combine(_hostUserProfile, ".codex");
-            var hostCodexAuth = InspectCodexAuthFolder(hostCodexDir);
-            var hostCodexQuotas = ProbeCodexQuotas(hostCodexDir);
-
-            string hostAgyAccount = InspectHostAntigravityAccount();
-            string hostAgyPlan = "Google AI Pro";
-            var hostAgyQuotas = new List<QuotaBucketItem>();
-
-            if (_agyQuotasByEmail.TryGetValue(hostAgyAccount, out var matchedHostAgy) ||
-                _agyQuotasByEmail.TryGetValue("__latest__", out matchedHostAgy))
-            {
-                if (!string.IsNullOrWhiteSpace(matchedHostAgy.Email))
-                    hostAgyAccount = matchedHostAgy.Email;
-                if (!string.IsNullOrWhiteSpace(matchedHostAgy.Tier))
-                    hostAgyPlan = matchedHostAgy.Tier;
-                hostAgyQuotas = RefreshBucketCountdowns(matchedHostAgy.Buckets);
-            }
-
             var profiles = LoadProfiles();
             var states = new List<ProfileRuntimeState>();
 
             foreach (var p in profiles)
             {
                 var st = BuildProfileRuntimeState(p);
-                AttachProfileQuotas(st, hostCodexAuth.email, hostCodexQuotas, hostAgyAccount, hostAgyPlan, hostAgyQuotas);
+                AttachProfileQuotas(st, "", new List<QuotaBucketItem>(), "", "", new List<QuotaBucketItem>());
                 states.Add(st);
             }
 
@@ -485,12 +398,12 @@ namespace TenXMultiSpace.Services
                 AntigravityExePath = agyExe,
                 AntigravityIdeInstalled = !string.IsNullOrEmpty(agyIdeExe),
                 AntigravityIdeExePath = agyIdeExe,
-                HostDefaultCodexAccount = hostCodexAuth.email,
-                HostDefaultCodexPlan = hostCodexAuth.plan,
-                HostDefaultAntigravityAccount = hostAgyAccount,
-                HostDefaultAntigravityPlan = hostAgyPlan,
-                HostCodexQuotas = hostCodexQuotas,
-                HostAntigravityQuotas = hostAgyQuotas,
+                HostDefaultCodexAccount = "",
+                HostDefaultCodexPlan = "",
+                HostDefaultAntigravityAccount = "",
+                HostDefaultAntigravityPlan = "",
+                HostCodexQuotas = new List<QuotaBucketItem>(),
+                HostAntigravityQuotas = new List<QuotaBucketItem>(),
                 Profiles = states
             };
         }
@@ -511,13 +424,6 @@ namespace TenXMultiSpace.Services
                 {
                     state.Quotas = isolatedQuotas;
                     state.QuotaSource = "نشست ایزوله پروفایل";
-                }
-                else if (state.AuthStatus == "logged_in" && hostCodexQuotas.Count > 0 &&
-                         (string.IsNullOrWhiteSpace(state.DetectedEmail) ||
-                          string.Equals(state.DetectedEmail, hostCodexEmail, StringComparison.OrdinalIgnoreCase)))
-                {
-                    state.Quotas = RefreshBucketCountdowns(hostCodexQuotas);
-                    state.QuotaSource = "سهمیه اکانت متصل";
                 }
             }
             else
@@ -542,11 +448,6 @@ namespace TenXMultiSpace.Services
                 {
                     matched = byHint;
                 }
-                else if (state.AuthStatus == "logged_in" &&
-                         _agyQuotasByEmail.TryGetValue("__latest__", out var latest))
-                {
-                    matched = latest;
-                }
 
                 if (matched != null && matched.Buckets.Count > 0)
                 {
@@ -559,13 +460,6 @@ namespace TenXMultiSpace.Services
                     {
                         state.DetectedEmail = matched.Email;
                     }
-                }
-                else if (state.AuthStatus == "logged_in" && hostAgyQuotas.Count > 0)
-                {
-                    state.Quotas = RefreshBucketCountdowns(hostAgyQuotas);
-                    state.QuotaSource = "سهمیه اکانت متصل";
-                    if (!string.IsNullOrWhiteSpace(hostAgyPlan))
-                        state.DetectedPlan = hostAgyPlan;
                 }
             }
         }
@@ -628,115 +522,6 @@ namespace TenXMultiSpace.Services
                     }
                     catch { }
                 });
-            }
-            catch { }
-
-            // Also probe host .gemini/jetski-standalone-oauth-token if present
-            try
-            {
-                string hostTokenPath = Path.Combine(_hostUserProfile, ".gemini", "jetski-standalone-oauth-token");
-                if (File.Exists(hostTokenPath))
-                {
-                    var hostCloudQuota = ProbeAntigravityTokenFile(hostTokenPath, InspectHostAntigravityAccount());
-                    if (hostCloudQuota != null && hostCloudQuota.Buckets.Count > 0)
-                    {
-                        if (!string.IsNullOrWhiteSpace(hostCloudQuota.Email))
-                            _agyQuotasByEmail[hostCloudQuota.Email] = hostCloudQuota;
-                        _agyQuotasByEmail["__latest__"] = hostCloudQuota;
-                        anyUpdated = true;
-                    }
-                }
-            }
-            catch { }
-
-            // 2) Probe any running local language_server via Connect-RPC (gives Weekly + 5h buckets) using Base64 -EncodedCommand
-            try
-            {
-                string psScript = "Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'language_server*' } | ForEach-Object { $p = $_.ProcessId; $ports = @(Get-NetTCPConnection -OwningProcess $p -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty LocalPort -Unique); [pscustomobject]@{ pid=$p; ppid=$_.ParentProcessId; cmd=$_.CommandLine; ports=$ports } } | ConvertTo-Json -Compress";
-                string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(psScript));
-
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "powershell.exe",
-                    Arguments = $"-NoProfile -NonInteractive -EncodedCommand {encoded}",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                };
-
-                using var proc = Process.Start(psi);
-                if (proc != null)
-                {
-                    string raw = proc.StandardOutput.ReadToEnd().Trim();
-                    proc.WaitForExit(3500);
-
-                    if (!string.IsNullOrWhiteSpace(raw))
-                    {
-                        var token = JToken.Parse(raw);
-                        var items = token is JArray arr ? arr : new JArray(token);
-
-                        foreach (var item in items)
-                        {
-                            int pid = item["pid"]?.Value<int>() ?? 0;
-                            int ppid = item["ppid"]?.Value<int>() ?? 0;
-                            string cmd = item["cmd"]?.ToString() ?? string.Empty;
-                            var csrfMatch = Regex.Match(cmd, @"--csrf_token\s+([a-fA-F0-9\-]+)", RegexOptions.IgnoreCase);
-                            if (!csrfMatch.Success) continue;
-                            string csrf = csrfMatch.Groups[1].Value;
-
-                            var portsToken = item["ports"];
-                            var ports = new List<int>();
-                            if (portsToken is JArray pArr)
-                            {
-                                foreach (var pt in pArr)
-                                {
-                                    int pv = pt.Value<int>();
-                                    if (pv > 0) ports.Add(pv);
-                                }
-                            }
-                            else if (portsToken != null && int.TryParse(portsToken.ToString(), out int singlePort) && singlePort > 0)
-                            {
-                                ports.Add(singlePort);
-                            }
-
-                            foreach (int port in ports)
-                            {
-                                var statusJson = PostConnectRpc(port, csrf, "GetUserStatus");
-                                var userStatus = statusJson?["userStatus"] as JObject;
-                                if (userStatus == null) continue;
-
-                                var summaryJson = PostConnectRpc(port, csrf, "RetrieveUserQuotaSummary");
-                                string email = userStatus["email"]?.ToString() ?? string.Empty;
-                                string tier = userStatus["userTier"]?["name"]?.ToString()
-                                              ?? userStatus["planStatus"]?["planInfo"]?["planName"]?.ToString()
-                                              ?? "Google AI Pro";
-
-                                var buckets = ParseAntigravityBuckets(summaryJson, userStatus);
-                                if (buckets.Count > 0)
-                                {
-                                    var cached = new CachedAntigravityQuota
-                                    {
-                                        Email = email,
-                                        Tier = tier,
-                                        Source = "LanguageServer RPC",
-                                        Buckets = buckets,
-                                        UpdatedAtUtc = DateTime.UtcNow
-                                    };
-
-                                    if (!string.IsNullOrWhiteSpace(email))
-                                        _agyQuotasByEmail[email] = cached;
-
-                                    _agyQuotasByEmail["__latest__"] = cached;
-                                    if (pid > 0) _agyQuotasByPid[pid] = cached;
-                                    if (ppid > 0) _agyQuotasByPid[ppid] = cached;
-                                    anyUpdated = true;
-                                }
-                                break;
-                            }
-                        }
-                    }
-                }
             }
             catch { }
 
@@ -1624,7 +1409,7 @@ namespace TenXMultiSpace.Services
 
             try
             {
-                string promptTitle = $"[10X MultiSpace: {profile.Name}]";
+                string promptTitle = $"[10XAgents: {profile.Name}]";
                 string initScript = profile.AppKind == "codex"
                     ? $"$env:CODEX_HOME='{codexHome}'; $Host.UI.RawUI.WindowTitle='{promptTitle}'; Write-Host '=== 10X Isolated Codex Terminal ({profile.Name}) ===' -ForegroundColor Cyan; Write-Host 'CODEX_HOME = ' $env:CODEX_HOME -ForegroundColor DarkGray"
                     : $"$env:USERPROFILE='{homeDir}'; $env:HOME='{homeDir}'; $env:SSH_CONNECTION='127.0.0.1 12345 127.0.0.1 22'; $Host.UI.RawUI.WindowTitle='{promptTitle}'; Write-Host '=== 10X Isolated Antigravity/Gemini Terminal ({profile.Name}) ===' -ForegroundColor Magenta; Write-Host 'USERPROFILE = ' $env:USERPROFILE -ForegroundColor DarkGray";
@@ -1709,7 +1494,7 @@ namespace TenXMultiSpace.Services
             {
                 var (_, cliExe) = ResolveCodexBinaries();
                 if (string.IsNullOrEmpty(cliExe))
-                    return OpenIsolatedBrowser(profileId, "https://chatgpt.com");
+                    return (false, "Codex CLI برای ورود ایزوله پیدا نشد. مسیر برنامهٔ رسمی را بررسی کنید.");
 
                 string codexHome = Path.Combine(homeDir, ".codex");
                 try
@@ -1728,7 +1513,7 @@ namespace TenXMultiSpace.Services
 
                     var loginProc = Process.Start(psi);
                     if (loginProc == null)
-                        return OpenIsolatedBrowser(profileId, "https://chatgpt.com");
+                        return (false, "فرایند ورود Codex آغاز نشد.");
 
                     var sb = new StringBuilder();
                     DataReceivedEventHandler handler = (_, e) =>
@@ -1743,7 +1528,7 @@ namespace TenXMultiSpace.Services
 
                     string? authUrl = null;
                     var sw = Stopwatch.StartNew();
-                    while (sw.ElapsedMilliseconds < 4000)
+                    while (sw.ElapsedMilliseconds < 15000 && !loginProc.HasExited)
                     {
                         string current;
                         lock (sb) { current = sb.ToString(); }
@@ -1758,11 +1543,12 @@ namespace TenXMultiSpace.Services
 
                     if (!string.IsNullOrEmpty(authUrl))
                     {
-                        OpenIsolatedBrowser(profileId, authUrl);
-                        return (true, $"سرور لاگین Codex فعال شد و لینک احراز هویت در مرورگر ایزوله «{profile.Name}» باز گردید. پس از لاگین در مرورگر، اکانت به صورت خودکار متصل می‌شود.");
+                        var browser = OpenIsolatedBrowser(profileId, authUrl);
+                        if (!browser.ok) { try { loginProc.Kill(entireProcessTree: true); } catch { } return browser; }
+                        return (true, $"لینک ورود Codex در مرورگر ایزولهٔ «{profile.Name}» باز شد. ورود را همان‌جا تکمیل و سپس اتصال را بررسی کنید.");
                     }
-
-                    return OpenIsolatedBrowser(profileId, "https://chatgpt.com");
+                    if (!loginProc.HasExited) try { loginProc.Kill(entireProcessTree: true); } catch { }
+                    return (false, "Codex CLI لینک واقعی ورود را برنگرداند؛ ورود آغاز نشده است.");
                 }
                 catch (Exception ex)
                 {
@@ -1779,9 +1565,14 @@ namespace TenXMultiSpace.Services
 
                 if (!state.IsRunning)
                 {
-                    LaunchProfile(profileId);
+                    var launched = LaunchProfile(profileId);
+                    if (!launched.ok) return (false, launched.message);
+                    return (true, $"Antigravity برای «{profile.Name}» باز شد. ورود را در پنجرهٔ همین حساب تکمیل و سپس اتصال را بررسی کنید.");
                 }
-                return OpenIsolatedBrowser(profileId, "https://accounts.google.com");
+                var focused = FocusProfileWindow(profileId);
+                return focused.ok
+                    ? (true, $"پنجرهٔ Antigravity «{profile.Name}» فعال شد. ورود را در همان پنجره تکمیل کنید.")
+                    : (false, focused.message);
             }
         }
 

@@ -13,11 +13,12 @@ import readline from 'node:readline';
 
 const execFileAsync = promisify(execFile);
 
-const STORAGE_ROOT = process.env.TENX_MULTISPACE_ROOT || 'E:\\project-library-v1\\projects\\21-10X-MultiSpace';
+const PRIVATE_DATA_ROOT = process.env.TENX_AGENTS_DATA_ROOT || path.join(process.env.LOCALAPPDATA || os.homedir(), '10XAgents');
+const STORAGE_ROOT = path.join(PRIVATE_DATA_ROOT, 'accounts');
 const PROFILES_JSON = path.join(STORAGE_ROOT, 'profiles.json');
 const PROFILES_DIR = path.join(STORAGE_ROOT, 'profiles');
 const STATE_DB_PATH = path.join(process.env.TENX_AGENTS_DATA_ROOT || path.join(process.env.LOCALAPPDATA || os.homedir(), '10XAgents'), 'dispatch.db');
-const DEFAULT_PROJECT = 'E:\\project-library-v1\\projects';
+const DEFAULT_PROJECT = path.join(PRIVATE_DATA_ROOT, 'workspaces');
 // Actual ACC 2 boot was 34.0719117s; the former 30s startup budget cut it off.
 export const AGY_READINESS_TIMEOUT_MS = 60_000;
 const LEGACY_COLD_SOURCE_SHA256 = 'f47eccf3163a90402165544e59e7f4ca462e4bcb9eb283454862bf2762fda6ae';
@@ -140,7 +141,7 @@ export class MultiSpaceUnifyEngine {
     const profiles = loadProfiles(this.storageRoot);
     const found = profiles.find(p => p.id === profileId);
     if (!found) {
-      throw new Error(`پروفایل «${profileId}» یافت نشد. ابتدا لیست اکانت‌ها را با multispace_list_accounts بررسی کنید.`);
+      throw new Error(`پروفایل «${profileId}» در 10XAgents یافت نشد. بخش حساب‌ها را بررسی کنید.`);
     }
     return found;
   }
@@ -230,7 +231,7 @@ export class MultiSpaceUnifyEngine {
     if (fs.existsSync(paths.endpointFile)) {
       try {
         const cached = JSON.parse(fs.readFileSync(paths.endpointFile, 'utf8'));
-        if (cached.httpPort && cached.csrfToken && await checkHttpHealth(cached.httpPort)) {
+        if (cached.accountRoot===paths.root && cached.httpPort && cached.csrfToken && await checkHttpHealth(cached.httpPort)) {
           return cached;
         }
       } catch {}
@@ -251,8 +252,9 @@ export class MultiSpaceUnifyEngine {
             `(Get-CimInstance Win32_Process -Filter "ProcessId = ${lsPid}").CommandLine`
           ], { windowsHide: true, timeout: 6000 });
           const tokenMatch = stdout.match(/--csrf_token\s+(\S+)/);
-          if (tokenMatch) {
-            const ep = { pid: Number(lsPid), httpPort, csrfToken: tokenMatch[1], mode: 'gui_attached' };
+          // A copied log can name a still-running MultiSpace process. Bind the live command to this account root.
+          if (tokenMatch && stdout.toLowerCase().includes(paths.home.toLowerCase())) {
+            const ep = { pid: Number(lsPid), httpPort, csrfToken: tokenMatch[1], mode: 'gui_attached', accountRoot: paths.root };
             fs.writeFileSync(paths.endpointFile, JSON.stringify(ep, null, 2), 'utf8');
             return ep;
           }
@@ -312,7 +314,7 @@ export class MultiSpaceUnifyEngine {
         const text = fs.readFileSync(daemonLogFile, 'utf8');
         const m = text.match(/listening on random port at (\d+) for HTTP\b/);
         if (m && await checkHttpHealth(m[1])) {
-          const ep = { pid: child.pid, httpPort: Number(m[1]), csrfToken, mode: 'headless_daemon' };
+          const ep = { pid: child.pid, httpPort: Number(m[1]), csrfToken, mode: 'headless_daemon', accountRoot: paths.root };
           fs.writeFileSync(paths.endpointFile, JSON.stringify(ep, null, 2), 'utf8');
           // Wait briefly for auth/cache initialization
           await new Promise(r => setTimeout(r, 700));
@@ -915,7 +917,7 @@ function startMcpServer() {
         properties: {
           profileId: { type: 'string', description: 'Target profile ID (e.g., codex-acc-1, codex-acc-2, agy-acc-1, agy-acc-2, agy-418279)' },
           message: { type: 'string', description: 'The prompt, question, or task instructions to send to that account' },
-          projectPath: { type: 'string', description: 'Optional project folder path (defaults to E:\\project-library-v1\\projects)' },
+          projectPath: { type: 'string', description: 'Optional project folder path (defaults to the selected account workspace)' },
           requestId: {type:'string',description:'Stable UUID: uncertain retries reuse this exact ID; never resend a changed task under it'},
           runId: {type:'string',description:'Shared frozen Git snapshot run ID'},
           taskMode: {type:'string',enum:['isolated-write','read-only'],description:'Git coding tasks use owned worktrees by default'},

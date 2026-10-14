@@ -3,7 +3,7 @@
   const root = document.getElementById('app');
   const modal = document.getElementById('modal');
   const PREF_KEY = '10xagents-presentation-v1';
-  const views = { overview: 'داشبورد', conversations: 'گفتگوها', outputs: 'خروجی‌ها', projects: 'پروژه‌ها', project: 'فضای پروژه', roles: 'تیم ایجنت‌ها', accounts: 'حساب‌ها', github: 'GitHub' };
+  const views = { overview: 'داشبورد', conversations: 'گفتگوها', outputs: 'خروجی‌ها', projects: 'پروژه‌ها', project: 'فضای پروژه', roles: 'تیم ایجنت‌ها', accounts: 'حساب‌ها', access: 'دسترسی‌ها', github: 'GitHub' };
   const icons = {
     grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
     folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
@@ -20,6 +20,7 @@
     circle: '<circle cx="12" cy="12" r="8"/>', close: '<path d="m6 6 12 12M6 18 18 6"/>',
     link: '<path d="m10 13 4-4m-5 7-2 2a4 4 0 0 1-6-6l3-3a4 4 0 0 1 6 0m4 6a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-2 2"/>',
     play: '<path d="m8 5 11 7-11 7Z"/>', lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+    edit: '<path d="M4 20h4l11-11-4-4L4 16v4ZM13 7l4 4"/>',
     list: '<path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/>', menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
     refresh: '<path d="M20 6v5h-5M4 18v-5h5M5 8a8 8 0 0 1 13-3l2 3M4 16l2 3a8 8 0 0 0 13-3"/>'
   };
@@ -37,12 +38,16 @@
     if (typeof saved?.conversationId === 'string') pref.conversationId = saved.conversationId;
     if (['execution', 'outputs', 'tasks', 'document', 'team', 'activity', 'git'].includes(saved?.tab)) pref.tab = saved.tab;
   } catch {}
+  if(new URLSearchParams(location.search).get('view')==='accounts')pref.view='accounts';
   // All operational data comes from the authenticated runtime. Preferences contain no missions or reviews.
   let state = { accounts: [], roles: [], projects: [], tasks: [], events: [], conversations: [], autonomousRuns: [], conversationCapabilities: {}, capabilities: {}, errors: [] };
   let connected = false, loading = true, lastReceivedAt = 0, connectionError = '', actionError = '', pending = '', readBusy = false;
   let menuOpen = false, selectedTaskId = null, taskFilter = 'all', search = '', toastTimer, stateSignature = '';
   const diffCache = new Map(), gitCache = new Map(), nativeRequests = new Map();
+  let accountOverview = null;
+  const accountProbes = new Map();
   let github = { status: 'unread', repositories: [], error: '', readAt: null, login: '' };
+  let access = {status:'unread',sites:[],error:'',readAt:null},accessSelected='',accessPath='',accessListing=null,accessTest=null;
   const DEFAULT_MODEL = 'gpt-5.6-sol';
   const GPT6_MODELS = [{model:'gpt-6.1-sol',displayName:'GPT 6.1 SOL'},{model:'gpt-6-sol',displayName:'GPT 6 SOL'},{model:'gpt-6-astra',displayName:'GPT 6 ASTRA'},{model:'gpt-6-luna',displayName:'GPT 6 LUNA'}];
   const modelsByAccount = new Map(), conversationDetails = new Map(), chatDrafts = new Map(), conversationReadFailures = new Map();
@@ -103,7 +108,7 @@
     const el = document.getElementById('toast'); el.textContent = message; el.classList.add('visible');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('visible'), 5000);
   }
-  function setView(view) { if(view!=='conversations')stopRecording(false);pref.view = view; menuOpen = false; savePref(); render();if(view==='conversations')openChat(); }
+  function setView(view) { if(view!=='conversations')stopRecording(false);pref.view = view; menuOpen = false; savePref(); render();if(view==='conversations')openChat();if(view==='access')readAccessSites(); }
   function openProject(id, taskId = null) {
     if (!project(id)) return;stopRecording(false); pref.projectId = id; pref.view = 'project'; pref.tab = !taskId&&(autonomousRunFor(project(id))||autonomousReceipts.has(id))?'execution':'tasks'; selectedTaskId = taskId;
     search = ''; taskFilter = 'all'; menuOpen = false; savePref(); render();
@@ -121,16 +126,16 @@
     const scope = `${pref.view}:${pref.projectId}:${pref.tab}:${pref.conversationId}`;
     const scroll = root.dataset.scope === scope ? root.querySelector('.main-scroll')?.scrollTop || 0 : 0;
     const chatScroll=root.querySelector('.chat-messages'),chatTop=chatScroll?.scrollTop||0,chatBottom=chatScroll?chatScroll.scrollHeight-chatScroll.scrollTop-chatScroll.clientHeight<80:true;
-    const focusedId=['chat-text','output-search'].includes(document.activeElement?.id)?document.activeElement.id:null,caret=focusedId?document.activeElement.selectionStart:null;
-    const nav = [['overview','grid','داشبورد'], ['conversations','chat','گفتگوها'], ['outputs','doc','خروجی‌ها'], ['projects','folder','پروژه‌ها'], ['roles','agents','ایجنت‌ها'], ['accounts','link','حساب‌ها'], ['github','github','GitHub']];
+    const focusedId=['chat-text','output-search','access-path'].includes(document.activeElement?.id)?document.activeElement.id:null,caret=focusedId?document.activeElement.selectionStart:null;
+    const nav = [['overview','grid','داشبورد'], ['conversations','chat','گفتگوها'], ['outputs','doc','خروجی‌ها'], ['projects','folder','پروژه‌ها'], ['roles','agents','ایجنت‌ها'], ['accounts','link','حساب‌ها'], ['access','lock','دسترسی‌ها'], ['github','github','GitHub']];
     root.innerHTML = `<div class="shell ${menuOpen ? 'nav-open' : ''}">
-      <aside class="sidebar"><div class="brand"><span class="brand-mark">10X</span><div class="brand-text"><strong>10XAgents</strong><small>فضای کار خصوصی</small></div></div>
+      <aside class="sidebar"><div class="brand"><span class="brand-mark"><img src="/app-icon.png" alt="" aria-hidden="true"></span><div class="brand-text"><strong>10XAgents</strong><small>فضای کار خصوصی</small></div></div>
       ${btn('پروژه جدید', 'new-project', 'plus', 'workspace-chip', disabled('create_project'))}
       <nav class="nav" aria-label="ناوبری اصلی">${nav.map(([v,i,label]) => `<button type="button" class="nav-btn ${pref.view === v ? 'active' : ''}" data-view="${v}" title="${label}">${ico(i)}<span>${label}</span>${v === 'accounts' ? `<span class="nav-count">${n(state.accounts.length)}</span>` : ''}</button>`).join('')}</nav>
-      <div class="sidebar-bottom"><a class="profile-link" href="/legacy" title="مدیریت حساب‌ها">${ico('link')}<span><strong>مدیریت حساب‌ها</strong><small>گردش‌کار MultiSpace</small></span></a><div class="local-indicator"><i class="dot ${current() ? '' : 'offline'}"></i><span>${current() ? 'منبع متصل' : 'وضعیت تازه در دسترس نیست'}</span>${ico('lock')}</div></div></aside>
+      <div class="sidebar-bottom"><button type="button" class="profile-link" data-view="accounts" title="مدیریت حساب‌ها">${ico('link')}<span><strong>مدیریت حساب‌ها</strong><small>در خود 10XAgents</small></span></button><div class="local-indicator"><i class="dot ${current() ? '' : 'offline'}"></i><span>${current() ? 'منبع متصل' : 'وضعیت تازه در دسترس نیست'}</span>${ico('lock')}</div></div></aside>
       <div class="main"><header class="topbar"><div class="breadcrumb"><button type="button" class="menu-toggle" data-act="menu" aria-label="باز کردن منو">${ico('menu')}</button>${ico(pref.view === 'project' ? 'folder' : 'grid')}<strong dir="auto">${esc(pref.view === 'project' ? p?.name || 'پروژه' : views[pref.view])}</strong></div><div class="top-actions"><span class="prototype-label">نسخه خصوصی</span><button type="button" class="live-badge ${current() ? 'connected' : 'stale'}" data-act="refresh" ${readBusy ? 'disabled' : ''} title="خواندن وضعیت">${ico('refresh')}<span>${loading ? 'خواندن…' : current() ? 'متصل' : 'قطع / کهنه'}</span><small>${date(state.readAt)}</small></button></div></header>
       ${connectionNotice()}${actionError ? `<div class="connection-alert" role="alert">${esc(actionError)}${btn('بستن', 'dismiss-error', 'close')}</div>` : ''}
-      <main class="content workspace-content">${pref.view === 'conversations' ? conversationsView() : pref.view === 'project' && p ? projectView(p) : `<div class="main-scroll overview-scroll">${pref.view === 'outputs' ? outputArchive() : pref.view === 'accounts' ? accountsView() : pref.view === 'roles' ? rolesView() : pref.view === 'github' ? githubView() : pref.view === 'projects' ? projectsView() : overviewView()}</div>`}</main>
+      <main class="content workspace-content">${pref.view === 'conversations' ? conversationsView() : pref.view === 'project' && p ? projectView(p) : `<div class="main-scroll overview-scroll">${pref.view === 'outputs' ? outputArchive() : pref.view === 'accounts' ? accountsView() : pref.view === 'access' ? accessView() : pref.view === 'roles' ? rolesView() : pref.view === 'github' ? githubView() : pref.view === 'projects' ? projectsView() : overviewView()}</div>`}</main>
       <footer class="workspace-footer"><span><i class="dot ${current() ? '' : 'offline'}"></i>${pending ? 'درخواست: ' + esc(pending) : 'وضعیت از API واقعی'}<b>·</b>${date(state.readAt)}</span><span>${ico('lock')}پایان پاسخ ≠ پذیرش نتیجه</span></footer></div></div>`;
     root.dataset.scope = scope; const scroller = root.querySelector('.main-scroll'); if (scroller) scroller.scrollTop = scroll;
     const chatNext=root.querySelector('.chat-messages');if(chatNext)chatNext.scrollTop=chatBottom?chatNext.scrollHeight:chatTop;
@@ -138,7 +143,7 @@
     if (modal.open && modal.dataset.taskId) validateDiffModal();
   }
   function head(title, subtitle, actions = '') { return `<div class="overview-heading"><div><h1>${esc(title)}</h1><p>${esc(subtitle)}</p></div><div class="controls-row">${actions}</div></div>`; }
-  function section(title, count, body, actions = '') { return `<section class="overview-section"><header class="section-bar"><div><h2>${esc(title)}</h2><span>${n(count)}</span></div>${actions}</header>${body}</section>`; }
+  function section(title, count, body, actions = '') { return `<section class="overview-section"><header class="section-bar"><div><h2>${esc(title)}</h2>${count == null ? '' : `<span>${n(count)}</span>`}</div>${actions}</header>${body}</section>`; }
   function projectTable() {
     if (!state.projects.length) return empty('هنوز پروژه‌ای ثبت نشده است. پروژه را با مسیر Git، هدف و معیار تحویل بسازید.');
     return `<div class="data-scroll"><table class="data-table projects-table"><thead><tr><th>پروژه / مسیر</th><th>طرح / اجرا</th><th>تسک</th><th>اجرا</th><th>بازبینی دستی</th><th>پذیرش دستی</th></tr></thead><tbody>${state.projects.map(p => {
@@ -165,10 +170,16 @@
     const metrics = [[state.projects.length,'پروژه'],[state.accounts.length,'حساب'],[active.length,'در اجرا'],[waiting.length,'بازبینی دستی'],[blocked.length,'نیازمند اقدام'],[done.length,'پذیرش دستی']];
     const summary = `<div class="system-summary">${metrics.map(([value,label]) => `<div><span class="summary-value">${n(value)}</span><span>${label}</span></div>`).join('')}</div>`;
     const queueBody = taskTable(queue) + `<p class="queue-footer">${n(queue.length)} از ${n(state.tasks.filter(t=>!accepted(t)).length)} کار؛ برای فهرست کامل، تب پروژه را باز کنید.</p>`;
-    return `${head('داشبورد','دید یکپارچه به پروژه‌ها، صف کار و حساب‌های واقعی',btn('پروژه جدید','new-project','plus','primary',disabled('create_project')))}${runtimeErrors()}${summary}<div class="system-compact">${section('ارکستریشن پروژه‌ها',state.projects.length,projectTable())}<div class="system-glance-grid">${section('صف کار',state.tasks.filter(t=>!accepted(t)).length,queueBody)}${section('حساب‌ها',state.accounts.length,accountTable(),'<a class="btn small" href="/legacy">مدیریت حساب‌ها</a>')}</div></div><p class="source-note">پایان پاسخ از پذیرش خروجی جداست. ورود ذخیره‌شده، سلامت مدل یا سهمیه را ثابت نمی‌کند.</p>`;
+    return `${head('داشبورد','دید یکپارچه به پروژه‌ها، صف کار و حساب‌های واقعی',btn('پروژه جدید','new-project','plus','primary',disabled('create_project')))}${runtimeErrors()}${summary}<div class="system-compact">${section('ارکستریشن پروژه‌ها',state.projects.length,projectTable())}<div class="system-glance-grid">${section('صف کار',state.tasks.filter(t=>!accepted(t)).length,queueBody)}${section('حساب‌ها',state.accounts.length,accountTable(),btn('مدیریت حساب‌ها','accounts-open','link','small'))}</div></div><p class="source-note">پایان پاسخ از پذیرش خروجی جداست. ورود ذخیره‌شده، سلامت مدل یا سهمیه را ثابت نمی‌کند.</p>`;
   }
   function projectsView() { return head('پروژه‌ها', 'هر پروژه تب، طرح و سابقهٔ مستقل دارد.', btn('پروژه جدید','new-project','plus','primary',disabled('create_project'))) + section('پروژه‌های ثبت‌شده',state.projects.length,projectTable()); }
-  function accountsView() { return head('حساب‌های واقعی', 'خوانده‌شده از موتور نصب‌شده؛ ورود با سلامت و سهمیه متفاوت است.', '<a class="btn primary" href="/legacy">مدیریت در MultiSpace</a>') + runtimeErrors() + section('حساب‌ها',state.accounts.length,accountTable()) + '<p class="source-note">بازکردن این صفحه هیچ حساب یا مدل را اجرا نمی‌کند. عملیات ورود، راه‌اندازی و توقف حساب در مدیریت MultiSpace انجام می‌شود.</p>'; }
+  function accountsView() {
+    const management=state.accountManagement||{},migration=management.migration;
+    const migrationLabel={copying:'در حال کپی',verifying:'در حال بررسی',committing:'در حال ثبت',completed:'کامل شد',failed:'ناموفق',interrupted:'متوقف‌شده'};
+    const migrationText=migration?`<p class="source-note">انتقال: ${esc(migrationLabel[migration.status]||migration.status)} · ${n(migration.profiles)} حساب · ${n(migration.files)} فایل · ${n(Math.round((migration.bytes||0)/1048576))} مگابایت${migration.error?' · '+esc(migration.error):''}</p>`:'';
+    const rows=state.accounts.map(a=>{const live=arr(accountOverview?.profiles).find(x=>x.profile?.id===a.id),probe=accountProbes.get(a.id)||arr(management.probes).find(p=>p.profileId===a.id),attr=`data-profile-id="${esc(a.id)}"`;return `<tr><td><strong>${esc(a.name)}</strong><small class="code-label" dir="ltr">${esc(a.id)}</small></td><td>${esc(a.provider)}</td><td>${a.loggedIn?'ورود ذخیره‌شده':'نیازمند ورود'}${live?.isRunning?' · برنامه باز است':''}</td><td>${probe?`<span class="state-pill ${probe.available?'green':'amber'}">${probe.available?'در آخرین بررسی متصل':'در آخرین بررسی ناموفق'}</span><small>${esc(probe.source||'')} · ${date(probe.at)}${probe.error?' · '+esc(probe.error):''}</small>`:'بررسی نشده'}</td><td class="account-actions">${btn('بررسی اتصال','account-probe','refresh','small',!!pending,attr)}${btn('ورود','account-login','link','small',!!pending||!management.nativeAvailable,attr)}${btn('باز کردن','account-launch','play','small',!!pending||!management.nativeAvailable,attr)}${btn('تمرکز','account-focus','activity','small',!!pending||!management.nativeAvailable,attr)}${btn('توقف','account-stop','close','small',!!pending||!management.nativeAvailable,attr)}${btn('پوشه','account-folder','folder','small',!!pending||!management.nativeAvailable,attr)}${btn('ویرایش','account-edit','doc','small',!!pending||!management.nativeAvailable,attr)}</td></tr>`;}).join('');
+    return `${head('مدیریت حساب‌ها','ورود، اتصال و پروفایل‌ها در فضای دادهٔ اختصاصی 10XAgents اداره می‌شوند.',btn('حساب جدید','account-new','plus','primary',!!pending||!management.nativeAvailable)+btn('وارد کردن حساب‌های قبلی','account-import-modal','folder','',!!pending||['copying','verifying','committing'].includes(migration?.status)))}${runtimeErrors()}<p class="source-note" dir="ltr">${esc(management.root||'')}</p>${migrationText}${section('حساب‌ها',state.accounts.length,state.accounts.length?`<div class="data-scroll"><table class="data-table accounts-table"><thead><tr><th>حساب</th><th>سرویس</th><th>وضعیت ورود</th><th>اتصال واقعی</th><th>عملیات</th></tr></thead><tbody>${rows}</tbody></table></div>`:empty('هنوز حسابی در 10XAgents ثبت نشده است.'),btn('خواندن وضعیت برنامه‌ها','account-overview','refresh','small',!!pending||!management.nativeAvailable))}<p class="source-note">«ورود ذخیره‌شده» صرفاً وجود دادهٔ احراز هویت است؛ دکمهٔ بررسی اتصال از مسیر واقعی سرویس پاسخ می‌گیرد. ورود تازه در مرورگر ایزولهٔ همان حساب تکمیل می‌شود.</p>`;
+  }
   function planLabel(plan) {
     if (!plan) return 'بدون طرح';
     if (plan.error || plan.status === 'failed') return 'طرح ناموفق / نیازمند بررسی';
@@ -318,6 +329,32 @@
   function integrationView(data) {
     if (!data) return '';
     return `${data.error ? `<p class="error">${esc(data.error)}</p>` : ''}<dl class="meta-list"><dt>مسیر</dt><dd dir="ltr">${esc(data.path || 'ثبت نشده')}</dd><dt>شاخه</dt><dd dir="ltr">${esc(data.branch || '—')}</dd><dt>HEAD</dt><dd dir="ltr">${esc(data.head || '—')}</dd><dt>تطابق بایت‌های پذیرفته‌شده</dt><dd>${data.contentVerified === true ? 'بررسی شد' : data.contentVerified === false ? 'ناموفق' : 'بررسی ثبت نشده'}</dd></dl><p class="source-note">این خروجی خصوصی به بررسی معیارهای پذیرش نیاز دارد و برای انتشار تأیید نشده است.</p>`;
+  }
+  async function readAccessSites() {
+    if(access.status==='loading')return;
+    access={...access,status:'loading',error:''};render();
+    try {
+      const response=await fetch('/api/access/sites',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(16000)});
+      const result=await response.json();
+      if(!response.ok||result?.ok!==true||!Array.isArray(result.data?.sites))throw new Error(result?.error||'فهرست 10xAccess معتبر نبود.');
+      access={status:'read',sites:result.data.sites,error:'',readAt:result.data.readAt};
+      if(!access.sites.some(site=>site.id===accessSelected)){accessSelected=access.sites[0]?.id||'';accessPath=access.sites[0]?.remotePath||'';accessListing=null;accessTest=null;}
+    } catch(error){access={...access,status:'error',error:error.message||'دسترسی به 10xAccess برقرار نشد.'};}
+    render();
+  }
+  function accessView() {
+    const site=access.sites.find(item=>item.id===accessSelected);
+    const credential=(enabled,stored)=>!enabled?'تعریف نشده':stored?'<span class="state-pill green">ذخیره‌شده</span>':'<span class="state-pill amber">اعتبارنامه ندارد</span>';
+    const rows=access.sites.map(item=>`<tr class="${item.id===accessSelected?'selected':''}"><td><strong>${esc(item.name)}</strong><small class="code-label" dir="ltr">${esc(item.domain||item.id)}</small></td><td>${credential(item.services?.ftp,item.credentials?.ftp)}</td><td>${credential(item.services?.cpanel,item.credentials?.cpanel)}</td><td><div class="controls-row">${btn('بررسی','access-select','folder','small',false,`data-site-id="${esc(item.id)}"`)}${btn('ویرایش','access-edit','edit','small',false,`data-site-id="${esc(item.id)}"`)}</div></td></tr>`).join('');
+    const listing=accessListing?.siteId===accessSelected?accessListing:null,test=accessTest?.siteId===accessSelected?accessTest:null;
+    const files=listing?.success?`<div class="data-scroll"><table class="data-table"><thead><tr><th>نام</th><th>نوع</th><th>اندازه</th><th>ویرایش</th></tr></thead><tbody>${listing.items.map(item=>`<tr><td>${item.directory?`<button type="button" class="cell-link" data-act="access-folder" data-access-path="${esc(item.path)}">${ico('folder')}<span dir="auto">${esc(item.name)}</span></button>`:esc(item.name)}</td><td>${item.directory?'پوشه':'فایل'}</td><td>${item.directory?'—':n(item.size)}</td><td dir="ltr">${esc(item.modified||'—')}</td></tr>`).join('')}</tbody></table></div>${listing.truncated?'<p class="source-note">فقط ۵۰۰ مورد نخست نمایش داده شد.</p>':''}`:listing?`<p class="error" role="alert">${esc(listing.message||'خواندن پوشه ناموفق بود.')}</p>`:'';
+    return `${head('دسترسی‌ها','سایت‌ها و اعتبارنامه‌ها در هستهٔ خود 10XAgents مدیریت می‌شوند؛ رمزها در Windows Credential Manager می‌مانند.',btn('خواندن زنده','access-refresh','refresh','primary',access.status==='loading')+btn('سایت جدید','access-new','plus','',!!pending))}
+      ${access.status==='error'?`<div class="connection-alert" role="alert">${esc(access.error)}</div>`:''}
+      ${access.status==='loading'?'<p class="source-note">در حال خواندن از هستهٔ دسترسی 10XAgents…</p>':''}
+      ${access.status==='unread'?'<p class="source-note">فهرست سایت‌ها هنوز خوانده نشده است.</p>':''}
+      ${access.status==='read'?section('سایت‌های متصل',access.sites.length,access.sites.length?`<div class="data-scroll"><table class="data-table"><thead><tr><th>سایت</th><th>FTP</th><th>cPanel</th><th>جزئیات</th></tr></thead><tbody>${rows}</tbody></table></div>`:empty('سایتی هنوز تعریف نشده است.')):''}
+      ${site?section('اتصال و فایل‌ها',null,`<div class="access-detail"><p><strong>${esc(site.name)}</strong> <span dir="ltr">${esc(site.domain||site.id)}</span></p><div class="controls-row">${btn('بررسی FTP','access-test','refresh','small',!!pending||!site.services?.ftp,`data-service="ftp"`)}${btn('بررسی cPanel','access-test','refresh','small',!!pending||!site.services?.cpanel,`data-service="cpanel"`)}</div>${test?`<p class="${test.success?'source-note':'error'}" role="status">${test.success?'اتصال برقرار شد':'اتصال ناموفق بود'} · ${esc(test.message)} · ${date(test.checkedAt)}</p>`:''}<label class="access-path-label" for="access-path">مسیر پوشهٔ FTP</label><div class="controls-row"><input id="access-path" class="access-path-input" dir="ltr" value="${esc(accessPath)}" placeholder="${esc(site.remotePath||'/')}" aria-label="مسیر پوشهٔ FTP">${btn('فهرست فایل‌ها','access-list','folder','small',!!pending||!site.services?.ftp)}${btn('مسیر پیش‌فرض','access-default','refresh','small',!!pending||!site.services?.ftp)}</div>${listing?`<p class="source-note">${esc(listing.message||'')} · ${date(listing.readAt)}${listing.success?' · '+n(listing.count)+' مورد':''}</p>`:''}${files}</div>`) : ''}
+      <p class="source-note">افزودن و ویرایش سایت در همین برنامه انجام می‌شود. رمزهای قبلی هنگام انتقال کپی شدند و در فرم نمایش داده نمی‌شوند. تست اتصال و فهرست FTP فقط خواندنی‌اند.</p>`;
   }
   function githubView() {
     return `${head('مخزن‌های GitHub','فهرست فقط با GitHub CLI و ورود موجود، به‌صورت زنده خوانده می‌شود.',btn('خواندن زنده','github-read','refresh','primary',disabled('github_repos')))}${github.status === 'unread' ? '<p class="source-note">هنوز در این نشست خواندن زنده انجام نشده است. URL مخزن را می‌توانید هنگام ایجاد پروژه دستی وارد کنید.</p>' : github.error ? `<div class="connection-alert" role="alert">${esc(github.error)}</div>` : `<p class="source-note">خواندن در ${date(github.readAt)} ${github.login ? ' · ' + esc(github.login) : ''}. این خواندن، مجوز انتشار یا امکان نوشتن را ثابت نمی‌کند.</p>`}
@@ -506,6 +543,34 @@
   }
   function closeModal() { modal.close(); modal.dataset.taskId = ''; modal.dataset.digest = ''; }
   function accountOptions(selected, provider) { return `<option value="">حساب را انتخاب کنید</option>${state.accounts.filter(a => !provider || a.provider === provider).map(a => `<option value="${esc(a.id)}" ${a.id === selected ? 'selected' : ''}>${esc(a.name || a.id)} · ${esc(a.provider)}</option>`).join('')}`; }
+  function accountModal(profileId=''){
+    const item=arr(accountOverview?.profiles).find(x=>x.profile?.id===profileId)?.profile;
+    const a=account(profileId);
+    showModal(profileId?'ویرایش حساب':'حساب جدید',`<form id="account-form" data-profile-id="${esc(profileId)}" class="form-grid"><div class="field wide"><label for="account-name">نام حساب</label><input id="account-name" name="name" maxlength="100" required value="${esc(item?.name||a?.name||'')}"></div><div class="field"><label for="account-kind">سرویس</label><select id="account-kind" name="appKind" ${profileId?'disabled':''}><option value="codex" ${a?.provider==='codex'?'selected':''}>Codex</option><option value="antigravity" ${a?.provider==='antigravity'?'selected':''}>Antigravity</option><option value="antigravity-ide" ${a?.provider==='antigravity-ide'?'selected':''}>Antigravity IDE</option></select></div><div class="field wide"><label for="account-notes">یادداشت (اختیاری)</label><textarea id="account-notes" name="notes" maxlength="2000" rows="3">${esc(item?.notes||'')}</textarea></div>${errorSlot()}</form>`,`${btn('انصراف','close','close')}${btn('ذخیرهٔ حساب','account-save','check','primary')}`);
+  }
+  function accessModal(siteId=''){
+    const site=access.sites.find(item=>item.id===siteId);
+    showModal(site?'ویرایش سایت':'سایت جدید',`<form id="access-form" class="form-grid">
+      <div class="field"><label for="access-id">شناسهٔ سایت</label><input id="access-id" name="siteId" dir="ltr" required pattern="[A-Za-z0-9_-]{1,80}" maxlength="80" value="${esc(site?.id||'')}" ${site?'readonly':''}></div>
+      <div class="field"><label for="access-name">نام سایت</label><input id="access-name" name="name" required maxlength="120" value="${esc(site?.name||'')}"></div>
+      <div class="field"><label for="access-domain">دامنه</label><input id="access-domain" name="domain" dir="ltr" maxlength="255" value="${esc(site?.domain||'')}"></div>
+      <div class="field"><label for="access-remote">پوشهٔ پیش‌فرض FTP</label><input id="access-remote" name="remotePath" dir="ltr" maxlength="512" value="${esc(site?.remotePath||'public_html')}"></div>
+      <h3 class="wide">FTP</h3>
+      <div class="field"><label for="access-host">هاست FTP</label><input id="access-host" name="ftpHost" dir="ltr" maxlength="255" value="${esc(site?.ftp?.host||'')}"></div>
+      <div class="field"><label for="access-user">نام کاربری FTP</label><input id="access-user" name="ftpUser" dir="ltr" maxlength="250" value="${esc(site?.ftp?.user||'')}"></div>
+      <div class="field"><label for="access-port">پورت</label><input id="access-port" name="ftpPort" dir="ltr" type="number" min="1" max="65535" value="${esc(site?.ftp?.port||21)}"></div>
+      <div class="field"><label for="access-ftp-password">رمز FTP ${site?.credentials?.ftp?'(خالی بماند، رمز قبلی حفظ می‌شود)':''}</label><input id="access-ftp-password" name="ftpPassword" type="password" autocomplete="new-password"></div>
+      <label class="access-check wide"><input name="ftpSecure" type="checkbox" ${site?.ftp?.secure?'checked':''}><span>اتصال FTPS</span></label>
+      <h3 class="wide">cPanel</h3>
+      <div class="field"><label for="access-cpanel-url">URL پنل</label><input id="access-cpanel-url" name="cpanelUrl" dir="ltr" type="url" placeholder="https://..." maxlength="500" value="${esc(site?.cpanel?.url||'')}"></div>
+      <div class="field"><label for="access-cpanel-user">نام کاربری</label><input id="access-cpanel-user" name="cpanelUser" dir="ltr" maxlength="250" value="${esc(site?.cpanel?.username||'')}"></div>
+      <div class="field wide"><label for="access-cpanel-token">توکن cPanel ${site?.credentials?.cpanel?'(خالی بماند، توکن قبلی حفظ می‌شود)':''}</label><input id="access-cpanel-token" name="cpanelToken" type="password" autocomplete="new-password"></div>
+      <p class="source-note wide">رمز یا توکن در فایل سایت‌ها ذخیره و پس از ذخیره دوباره در فرم نمایش داده نمی‌شود.</p>${errorSlot()}
+    </form>`,`${btn('انصراف','close','close')}${btn('ذخیرهٔ سایت','access-save','check','primary')}`);
+  }
+  function accountImportModal(){
+    showModal('انتقال حساب‌های فعلی',`<form id="account-import-form" class="form-grid"><div class="field wide"><label for="account-source">پوشهٔ دادهٔ حساب‌های قبلی</label><input id="account-source" name="sourceRoot" dir="ltr" required placeholder="مسیر پوشه‌ای که profiles.json و profiles دارد"><p class="source-note">کپی و بررسی در پس‌زمینهٔ همین برنامه انجام می‌شود. حساب‌ها پس از تکمیل بررسی ظاهر می‌شوند و پوشهٔ مبدأ حفظ می‌شود.</p></div>${errorSlot()}</form>`,`${btn('انصراف','close','close')}${btn('شروع انتقال','account-import-start','play','primary')}`);
+  }
   function projectModal(repoUrl = '', branch = '') {
     showModal('پروژه جدید', `<form id="project-form" class="form-grid"><div class="field wide"><label for="project-name">نام پروژه</label><input id="project-name" name="name" required maxlength="100"></div><select id="project-source" name="source" hidden><option value="local">پوشهٔ Git روی سیستم</option><option value="github" ${repoUrl?'selected':''}>انتخاب مستقیم از GitHub</option></select><div class="field wide" data-project-github><div class="repo-picker-head"><label for="project-github">ریپوی GitHub (اختیاری)</label>${btn('تازه‌خوانی ریپوها','project-repos-read','refresh','small',disabled('github_repos'))}</div><input id="project-repo-search" type="search" placeholder="جست‌وجوی ریپو با نام یا مالک" aria-label="جست‌وجوی ریپو"><select id="project-github" name="repository" dir="ltr"><option value="">ریپو را از فهرست زنده انتخاب کنید</option></select><small id="project-repo-status" role="status"></small><p class="source-note">با ثبت پروژه، شاخهٔ پیش‌فرض در پوشهٔ خصوصی 10XAgents دریافت می‌شود. اجرای ایجنت‌ها پس از ثبت جداگانه آغاز می‌شود.</p></div><div class="field wide" data-project-local><label for="project-path">مسیر واقعی ریشهٔ Git</label><div class="path-picker"><input id="project-path" name="path" dir="ltr" required maxlength="2000" autocomplete="off">${btn('انتخاب پوشه','pick-folder','folder','',!window.chrome?.webview)}</div><small>${window.chrome?.webview?'پوشه از پنجرهٔ ویندوز انتخاب می‌شود.':'در مرورگر، مسیر کامل پوشه را تایپ کنید.'}</small></div><div class="field wide"><label for="project-goal">هدف و خروجی درخواستی</label><textarea id="project-goal" name="goal" rows="4" required maxlength="4000"></textarea></div><div class="field wide"><label for="project-criteria">معیار تحویل</label><textarea id="project-criteria" name="criteria" rows="3" required maxlength="4000"></textarea></div><div class="field"><label for="project-repo">URL مخزن (اختیاری)</label><input id="project-repo" name="repoUrl" dir="ltr" type="url" value="${esc(repoUrl)}" maxlength="2000"></div><div class="field"><label for="project-branch">شاخهٔ مخزن (اختیاری)</label><input id="project-branch" name="branch" dir="ltr" value="${esc(branch)}" maxlength="200"></div><p class="source-note wide" data-project-local>ثبت URL به‌تنهایی باعث Clone نمی‌شود. ایجاد پروژه هیچ کار اجرایی شروع نمی‌کند.</p>${errorSlot()}</form>`,`${btn('انصراف','close','close')}${btn('ثبت پروژه','create-project','plus','primary',disabled('create_project'))}`);
     if(repoUrl){const selected=github.repositories.find(r=>r.url===repoUrl);if(selected)modal.querySelector('#project-form').dataset.repository=selected.nameWithOwner;}
@@ -582,7 +647,7 @@
     pending = action; actionError = ''; render();
     modal.querySelectorAll('button:not([data-act="close"])').forEach(el => { el.disabled = true; });
     try {
-      const response = await fetch('/api/action',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...args}),signal:AbortSignal.timeout(action==='create_github_project'?135000:30000)});
+      const response = await fetch('/api/action',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...args}),signal:AbortSignal.timeout(action==='create_github_project'?135000:action==='account_probe'||action==='account_login'?95000:action.startsWith('access_')?45000:30000)});
       let result; try { result = await response.json(); } catch { throw new Error(`پاسخ API معتبر نبود (${response.status}).`); }
       if (!response.ok || result?.ok !== true) throw new Error(result?.error || `اقدام ناموفق بود (${response.status}).`);
       if (result.message) toast(result.message);
@@ -610,8 +675,8 @@
     } catch (e) { connected=false; loading=false; connectionError=e.message || 'اتصال به API برقرار نشد.'; render(); }
     finally { readBusy=false; const refreshButton=root.querySelector('.live-badge');if(refreshButton)refreshButton.disabled=false; }
   }
-  async function pickFolder() {
-    if (!window.chrome?.webview) { modal.querySelector('#project-path')?.focus(); return; }
+  async function pickFolder(targetId='project-path') {
+    if (!window.chrome?.webview) { modal.querySelector('#'+targetId)?.focus(); return; }
     const reqId = crypto.randomUUID();
     const promise = new Promise((resolve,reject) => {
       const timer=setTimeout(()=>{nativeRequests.delete(reqId);reject(new Error('انتخاب پوشه پاسخ نداد. مسیر را دستی وارد کنید.'));},60000);
@@ -620,7 +685,7 @@
     try {
       window.chrome.webview.postMessage(JSON.stringify({action:'pick_folder',reqId}));
       const result=await promise; if(result.ok !== true)throw new Error(result.message || 'انتخاب پوشه انجام نشد.');
-      const input=modal.querySelector('#project-path'); if(input && typeof result.data?.path === 'string')input.value=result.data.path;
+      const input=modal.querySelector('#'+targetId); if(input && typeof result.data?.path === 'string')input.value=result.data.path;
     } catch(e) { const err=modal.querySelector('#form-error'); if(err)err.textContent=e.message; }
   }
   if (window.chrome?.webview) window.chrome.webview.addEventListener('message',event=>{
@@ -629,6 +694,37 @@
     clearTimeout(request.timer); nativeRequests.delete(result.reqId); request.resolve(result);
   });
   async function handleAction(action,el) {
+    if(action==='access-refresh'){await readAccessSites();return;}
+    if(action==='access-select'){const site=access.sites.find(item=>item.id===el.dataset.siteId);if(site){accessSelected=site.id;accessPath=site.remotePath||'';accessListing=null;accessTest=null;render();}return;}
+    if(action==='access-default'){accessPath=access.sites.find(item=>item.id===accessSelected)?.remotePath||'';accessListing=null;render();return;}
+    if(action==='access-new'){accessModal();return;}
+    if(action==='access-edit'){accessModal(el.dataset.siteId);return;}
+    if(action==='access-save'){
+      const f=formData('access-form');if(!f)return;
+      const v=f.values,id=v.siteId.trim();
+      await formAction('access_save_site',{siteId:id,site:{name:v.name,domain:v.domain,remotePath:v.remotePath,ftp:{host:v.ftpHost,user:v.ftpUser,port:Number(v.ftpPort),secure:v.ftpSecure==='on',password:v.ftpPassword},cpanel:{url:v.cpanelUrl,username:v.cpanelUser,apiToken:v.cpanelToken}}},()=>{closeModal();accessSelected=id;accessListing=null;accessTest=null;toast('سایت ذخیره شد.');});
+      await readAccessSites();return;
+    }
+    if(action==='access-test'){accessTest=await requestAction('access_test',{siteId:accessSelected,service:el.dataset.service});render();return;}
+    if(action==='access-list'||action==='access-folder'){if(action==='access-folder')accessPath=el.dataset.accessPath||'';accessListing=await requestAction('access_ftp_list',{siteId:accessSelected,remotePath:accessPath});render();return;}
+    if(action==='accounts-open'){setView('accounts');return;}
+    if(action==='account-new'){accountModal();return;}
+    if(action==='account-import-modal'){accountImportModal();return;}
+    if(action==='account-edit'){accountModal(el.dataset.profileId);return;}
+    if(action==='account-overview'){accountOverview=await requestAction('account_overview');render();return;}
+    if(action==='account-probe'){const result=await requestAction('account_probe',{profileId:el.dataset.profileId});accountProbes.set(el.dataset.profileId,result);render();return;}
+    if(['account-login','account-launch','account-focus','account-stop','account-folder'].includes(action)){
+      const result=await requestAction(action,{profileId:el.dataset.profileId});toast(result?.message||'درخواست به کنترلر حساب رسید.');await refreshState(true);return;
+    }
+    if(action==='account-save'){
+      const f=formData('account-form');if(!f)return;
+      const id=f.form.dataset.profileId,kind=id?account(id)?.provider:f.values.appKind;
+      await formAction('account_save',{profile:{id,name:f.values.name.trim(),appKind:kind,notes:f.values.notes||''}},data=>{closeModal();accountOverview=null;toast(data?.message||'حساب ذخیره شد.');});return;
+    }
+    if(action==='account-import-start'){
+      const f=formData('account-import-form');if(!f)return;
+      await formAction('account_import',{sourceRoot:f.values.sourceRoot.trim()},()=>{closeModal();toast('انتقال شروع شد؛ پیشرفت در همین صفحه دیده می‌شود.');});return;
+    }
     if(action==='output-project'){pref.projectId=el.dataset.projectId;pref.view='project';pref.tab='outputs';outputFilters.runId='';savePref();render();return;}
     if(action==='output-archive'){outputFilters.projectId=el.dataset.projectId||'';outputFilters.runId=el.dataset.runId||'';outputFilters.query='';pref.view='outputs';savePref();render();return;}
     if(action==='output-download'||action==='output-details'){
@@ -651,7 +747,7 @@
     if(action==='close-detail'){selectedTaskId=null;render();return;}
     if(action==='new-project'){projectModal(el.dataset.repoUrl || '',el.dataset.repoBranch || '');return;}
     if(action==='project-repos-read'){await readProjectRepos();return;}
-    if(action==='pick-folder'){await pickFolder();return;}
+    if(action==='pick-folder'){await pickFolder(el.dataset.target||'project-path');return;}
     if(action==='new-role'||action==='edit-role'){roleModal(el.dataset.roleId);return;}
     if(action==='plan'&&p){planModal(p);return;}
     if(action==='start'&&p){startModal(p);return;}
@@ -716,6 +812,7 @@
     if(el.dataset.act)handleAction(el.dataset.act,el).catch(e=>{actionError=e.message;render();});
   });
   document.addEventListener('input',event=>{
+    if(event.target.id==='access-path'){accessPath=event.target.value;return;}
     if(event.target.id==='chat-text'){const d=chatDraft();if(d.text!==event.target.value&&!d.unknown)d.requestId=null;d.text=event.target.value;updateChatView();return;}
     if(event.target.id==='output-search'){outputFilters.query=event.target.value;render();return;}
     if(event.target.id==='project-repo-search'){renderProjectRepos();return;}
@@ -738,6 +835,6 @@
   modal.addEventListener('cancel',()=>{modal.dataset.taskId='';modal.dataset.digest='';});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshState(true);else stopRecording(false);});
   window.addEventListener('pagehide',()=>{stopRecording(true);for(const draft of chatDrafts.values())draft.files.forEach(f=>{if(f.preview)URL.revokeObjectURL(f.preview);});});
-  render(); refreshState(); setInterval(()=>refreshState(),3000);
+  render(); refreshState(); if(pref.view==='access')readAccessSites(); setInterval(()=>refreshState(),3000);
   window.TENX_AGENTS = Object.freeze({getState:()=>structuredClone(state),getPresentation:()=>structuredClone(pref),refresh:()=>refreshState(true)});
 })();
