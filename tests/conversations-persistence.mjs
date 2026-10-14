@@ -42,6 +42,22 @@ function fixture(){
   return {root,native,manager,setFailures:n=>failures=n,setBlocked:value=>block=value,resetCount:()=>renames=0,count:()=>renames};
 }
 
+test('native visibility race: wait briefly for an owned turn; confirmed completion clears uncertainty without resend',async()=>{
+  const f=fixture();try {
+    const c=await f.manager.action({action:'conversation_create',profileId:'fixture-codex'}),requestId=randomUUID();f.native.requestId=requestId;
+    await f.manager.action({action:'conversation_send',conversationId:c.id,text:'Visibility fixture',attachmentIds:[],requestId});await drain(f.manager);
+    const request=f.manager.current(c),rpc=f.native.rpc.bind(f.native);let visible=false;
+    f.native.rpc=async(method,params)=>method==='thread/read'&&!visible?{thread:{id:f.native.thread.id,turns:[]}}:rpc(method,params);
+    await f.manager.detail(c.id);assert.equal(c.status,'running');assert(f.manager.live.has(c.id));
+    request.dispatchAt=new Date(Date.now()-6000).toISOString();f.manager.refreshTimes.clear();await f.manager.detail(c.id);assert.equal(c.status,'unknown_delivery');
+    visible=true;f.native.turn.status='completed';f.native.turn.items=[{type:'agentMessage',phase:'final_answer',text:'{"reply":"Confirmed fixture answer","delegation":null}'}];
+    f.manager.refreshTimes.clear();await f.manager.detail(c.id);assert.equal(c.status,'idle');assert.equal(request.error,null);assert(c.messages.every(m=>m.error===null));assert.equal(f.native.starts,1);
+    // Existing records from the old race are repaired only by exact native readback.
+    request.error='Historical uncertain receipt';f.manager.userMessage(c,request).error=request.error;f.manager.save();visible=false;f.manager.refreshTimes.clear();await f.manager.detail(c.id);assert.equal(request.error,'Historical uncertain receipt');
+    visible=true;f.manager.refreshTimes.clear();await f.manager.detail(c.id);assert.equal(request.error,null);assert.equal(f.manager.userMessage(c,request).error,null);assert.equal(f.native.starts,1);
+  }finally{await f.manager.close();}
+});
+
 test('rapid delta fixture: coalesced atomic saves survive transient Windows locks, preserve native receipt and never redispatch',async()=>{
   const f=fixture();try{
     const c=await f.manager.action({action:'conversation_create',profileId:'fixture-codex'}),requestId=randomUUID();f.native.requestId=requestId;

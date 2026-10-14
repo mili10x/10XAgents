@@ -35,7 +35,8 @@ async function planned(f){const project=await f.runtime.action({action:'create_p
 
 test('fixture HTTP: deny missing session, foreign Host/Origin, oversized JSON and state file access',async()=>{
   const root=temp(),runtime={snapshot:()=>({ok:true,fixture:true}),action:async()=>({fixture:true}),close:async()=>{}};
-  const app=await startServer({orchestrator:runtime,launchFile:path.join(root,'launch.json'),uiRoot:root});
+  const conversations={snapshot:()=>[],models:async()=>({fixture:true}),detail:async()=>({fixture:true}),action:async()=>({fixture:true}),close:async()=>{}};
+  const app=await startServer({dataRoot:root,orchestrator:runtime,conversationManager:conversations,launchFile:path.join(root,'launch.json'),uiRoot:root});
   try {
     assert.equal((await fetch(app.origin+'/api/state')).status,403);
     assert.equal((await fetch(app.origin+'/api/state',{headers:{Host:'localhost:'+app.launch.port}})).status,403);

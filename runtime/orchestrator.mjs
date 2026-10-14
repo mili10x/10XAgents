@@ -48,6 +48,7 @@ export class Orchestrator {
     this.lockFile=path.join(this.dataRoot,'runtime.lock'); this.acquireLock();
     this.stateFile=path.join(this.dataRoot,'state.json');
     this.state=fs.existsSync(this.stateFile)?JSON.parse(fs.readFileSync(this.stateFile,'utf8')):{version:1,roles:[{id:'cos',name:'CoS',description:'Read-only goal planning',profileId:null},{id:'coder',name:'Developer',description:'Implement the scoped task',profileId:null},{id:'reviewer',name:'Reviewer',description:'Independent review work',profileId:null}],projects:[],tasks:[],events:[]};
+    this.state.repositoryImports ||= [];for(const receipt of this.state.repositoryImports)if(receipt.status==='cloning'){receipt.status='unknown_delivery';receipt.error='Runtime restarted during clone; inspect retained destination without automatic retry.';}
     this.worktrees=worktrees || new WorktreeManager({root:path.join(this.dataRoot,'worktrees')});
     this.engine=engine || new MultiSpaceUnifyEngine({stateDbPath:path.join(this.dataRoot,'dispatch.db'),storageRoot,worktrees:this.worktrees});
     this.closed=false; this.refreshing=false; this.scheduling=false; this.pending=new Set(); this.githubCli=false;this.actionTail=Promise.resolve();
@@ -89,7 +90,7 @@ export class Orchestrator {
   }
   snapshot() {
     let accounts=[],errors=[]; try {accounts=this.accounts();}catch(e){errors.push('Accounts unavailable: '+e.message);}
-    const imported=this.imported(); return {ok:true,version:'0.1.0',readAt:now(),accounts,roles:this.state.roles,projects:[...this.state.projects,...imported.projects],tasks:[...this.state.tasks,...imported.tasks],events:this.state.events.slice(-300),capabilities:{planning:true,isolatedWrite:true,manualReview:true,privateIntegration:true,cancelOwnedCodex:true,cancelAntigravity:false,githubCli:this.githubCli,githubToken:!!process.env.TENX_GITHUB_TOKEN,legacyAccountManagement:true},errors:[...errors,...imported.errors]};
+    const imported=this.imported(); return {ok:true,version:'0.2.0',readAt:now(),accounts,roles:this.state.roles,projects:[...this.state.projects,...imported.projects],tasks:[...this.state.tasks,...imported.tasks],events:this.state.events.slice(-300),capabilities:{planning:true,isolatedWrite:true,manualReview:true,privateIntegration:true,cancelOwnedCodex:true,cancelAntigravity:false,githubCli:this.githubCli,githubToken:!!process.env.TENX_GITHUB_TOKEN,legacyAccountManagement:true},errors:[...errors,...imported.errors]};
   }
   action(input) {const result=this.actionTail.then(()=>this.performAction(input));this.actionTail=result.catch(()=>{});return result;}
   delegateFromConversation(input) {const result=this.actionTail.then(()=>this.applyConversationPlan(input));this.actionTail=result.catch(()=>{});return result;}
@@ -115,6 +116,7 @@ export class Orchestrator {
     demand(input&&typeof input.action==='string','Action is required'); demand(!this.closed,'Runtime is shutting down',503);
     switch(input.action) {
       case 'create_project': return this.createProject(input);
+      case 'create_github_project': return this.createGithubProject(input);
       case 'save_roles': return this.saveRoles(input.roles);
       case 'plan': return this.plan(input);
       case 'approve_plan': { const p=this.project(input.projectId); demand(p.plan?.status==='ready'&&p.plan.version===input.version,'Current ready plan version required',409); p.plan.approved=true; p.updatedAt=now(); this.save();return p.plan; }
@@ -135,6 +137,28 @@ export class Orchestrator {
     const p={id:randomUUID(),name:text(input.name,'Project name',120),path:resolved,goal:text(input.goal,'Goal',6000),criteria:text(input.criteria,'Acceptance criteria',6000),repo:null,plan:null,createdAt:now(),updatedAt:now()};
     if(input.repo)p.repo={url:text(input.repo.url,'Repository URL',600),branch:input.repo.branch?text(input.repo.branch,'Repository branch',200):''};
     this.state.projects.push(p);this.event({projectId:p.id},'project_created','Project created; no task dispatched');this.save();return p;
+  }
+  async createGithubProject(input) {
+    demand(typeof input.requestId==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.requestId),'GitHub import requestId must be a UUID');
+    const name=text(input.name,'Project name',120),goal=text(input.goal,'Goal',6000),criteria=text(input.criteria,'Acceptance criteria',6000);
+    demand(typeof input.repository==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/.test(input.repository),'Select an exact GitHub repository');
+    const signature=hash(JSON.stringify({name,goal,criteria,repository:input.repository}));
+    const previous=this.state.repositoryImports.find(r=>r.requestId===input.requestId);
+    if(previous){demand(previous.signature===signature,'Import requestId belongs to another project',409);if(previous.status==='completed')return this.project(previous.projectId);throw new ActionError(previous.error||'This clone receipt is unresolved; inspect its retained path without resending',409);}
+    const live=await this.githubRepos();demand(live.available,'Live GitHub account is unavailable',503);
+    const repo=live.repos.find(r=>r.nameWithOwner===input.repository);demand(repo&&repo.url===`https://github.com/${input.repository}`,'Repository is not in the current live account list',409);
+    const branch=repo.defaultBranchRef?.name;demand(typeof branch==='string'&&branch&&!branch.startsWith('-')&&branch.length<=200,'Repository has no usable default branch',409);
+    const root=path.join(this.dataRoot,'repositories');fs.mkdirSync(root,{recursive:true});
+    demand(!fs.lstatSync(root).isSymbolicLink()&&fs.realpathSync(root).toLowerCase().startsWith((fs.realpathSync(this.dataRoot)+path.sep).toLowerCase()),'Private repository root escaped data directory',409);
+    const destination=path.join(root,input.repository.replaceAll('/','--')+'-'+input.requestId);demand(!fs.existsSync(destination),'Clone destination already exists; no files will be overwritten',409);
+    const receipt={requestId:input.requestId,signature,repository:input.repository,path:destination,status:'cloning',createdAt:now(),projectId:null,error:null};this.state.repositoryImports.push(receipt);this.save();
+    try {
+      const hooks=path.join(this.dataRoot,'empty-clone-hooks');fs.mkdirSync(hooks,{recursive:true});
+      await execute('git',['-c','credential.helper=','-c','credential.helper=!gh auth git-credential','-c',`core.hooksPath=${hooks}`,'-c','core.fsmonitor=false','-c','core.autocrlf=false','clone','--no-recurse-submodules','--single-branch','--branch',branch,'--',repo.url,destination],{windowsHide:true,timeout:120000,maxBuffer:1024*1024,env:{...process.env,GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'never',...(process.env.TENX_GITHUB_TOKEN?{GH_TOKEN:process.env.TENX_GITHUB_TOKEN}:{})}});
+      const identity=await this.worktrees.identity(destination);demand(identity&&identity.sourceRoot.toLowerCase()===fs.realpathSync(destination).toLowerCase(),'Cloned repository has no valid Git HEAD',409);
+      const remote=(await this.worktrees.git(destination,['remote','get-url','origin'])).trim();demand(remote===repo.url,'Cloned repository origin mismatch',409);
+      const project=this.createProject({name,goal,criteria,path:destination,repo:{url:repo.url,branch}});receipt.status='completed';receipt.projectId=project.id;receipt.completedAt=now();this.save();return project;
+    }catch(error){receipt.status='failed';receipt.error=error.status?error.message:`GitHub clone failed (${error.killed?'timeout':error.code||'IO_ERROR'}). Check GitHub account, repository access and connection; destination retained at ${destination}.`;this.save();throw new ActionError(receipt.error,503);}
   }
   saveRoles(roles) {
     demand(Array.isArray(roles)&&roles.length>=1&&roles.length<=8,'Expected 1 to 8 roles'); const accounts=this.accounts();
@@ -274,9 +298,9 @@ export class Orchestrator {
   async githubRepos() {
     if(process.env.TENX_GITHUB_TOKEN)try {
       const response=await fetch('https://api.github.com/user/repos?per_page=100&sort=updated',{headers:{Authorization:'Bearer '+process.env.TENX_GITHUB_TOKEN,Accept:'application/vnd.github+json','User-Agent':'10XAgents-private','X-GitHub-Api-Version':'2022-11-28'},signal:AbortSignal.timeout(15000)});
-      if(!response.ok)return {available:false,error:'GitHub API HTTP '+response.status,repos:[]};const list=await response.json();return {available:true,source:'token',repos:list.map(r=>({name:r.name,nameWithOwner:r.full_name,url:r.html_url,defaultBranchRef:{name:r.default_branch},isPrivate:r.private}))};
+      if(!response.ok)return {available:false,error:'GitHub API HTTP '+response.status,repos:[]};const list=await response.json();return {available:true,source:'token',readAt:now(),repos:list.map(r=>({name:r.name,nameWithOwner:r.full_name,url:r.html_url,defaultBranchRef:{name:r.default_branch},isPrivate:r.private}))};
     }catch{return {available:false,error:'GitHub API request failed',repos:[]};}
-    try {const {stdout}=await execute('gh',['repo','list','--limit','100','--json','name,nameWithOwner,url,defaultBranchRef,isPrivate'],{windowsHide:true,timeout:15000,maxBuffer:1024*1024});this.githubCli=true;return {available:true,source:'gh',repos:JSON.parse(stdout)};}catch{return {available:false,error:'GitHub CLI unavailable or not authenticated; local repository URL remains available',repos:[]};}
+    try {const {stdout}=await execute('gh',['repo','list','--limit','100','--json','name,nameWithOwner,url,defaultBranchRef,isPrivate'],{windowsHide:true,timeout:15000,maxBuffer:1024*1024});this.githubCli=true;return {available:true,source:'gh',readAt:now(),repos:JSON.parse(stdout)};}catch{return {available:false,error:'GitHub CLI unavailable or not authenticated; local repository URL remains available',repos:[]};}
   }
   async close() {
     if(this.closed)return;this.closed=true;clearInterval(this.timer);for(const p of this.state.projects)if(p.scheduler)p.scheduler.enabled=false;

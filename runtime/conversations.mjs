@@ -145,7 +145,7 @@ export class ConversationManager {
       requireValue(!this.closed,'Conversation runtime closed before native turn dispatch',503);
       c.threadId=response.thread.id;request.threadId=c.threadId;this.save();
       const listener=notification=>this.notification(c,request,notification);connection.on('notification',listener);this.live.set(c.id,{connection,request,listener,items:new Map(),finishPromise:null});
-      request.dispatchStarted=true;request.updatedAt=stamp();this.save();
+      request.dispatchStarted=true;request.dispatchAt=request.updatedAt=stamp();this.save();
       const started=await connection.rpc('turn/start',{threadId:c.threadId,input,model:request.model,permissions:':read-only',approvalPolicy:'never',outputSchema:brainOutputSchema(this.orchestrator.accounts().filter(a=>a.loggedIn).map(a=>a.id))},30000);
       requireValue(started?.turn?.id,'Codex turn receipt is missing',503);if(!request.turnId)request.turnId=started.turn.id;else requireValue(request.turnId===started.turn.id,'Codex native turn receipt mismatch',409);this.save();
       // Only notifications or thread/read establish completion. Never synthesize a reply.
@@ -171,25 +171,40 @@ export class ConversationManager {
     if(!active.has(request.status)||request.finishing)return;request.finishing=true;
     try {
       if(turn?.status==='inProgress')return;
-      if(turn?.status==='interrupted'){request.status='interrupted';c.status='idle';c.error=null;for(const m of [this.userMessage(c,request),this.message(c,request)]){m.status='interrupted';m.error=null;}request.updatedAt=c.updatedAt=stamp();this.detach(c);this.save();return;}
+      if(turn?.status==='interrupted'){request.status='interrupted';request.error=null;c.status='idle';c.error=null;for(const m of [this.userMessage(c,request),this.message(c,request)]){m.status='interrupted';m.error=null;}request.updatedAt=c.updatedAt=stamp();this.detach(c);this.save();return;}
       if(turn?.status!=='completed'){this.failure(c,request,turn?.error?.message||'Native brain turn failed');return;}
       const raw=lastAnswer(turn.items)||request.finalRaw||request.raw;requireValue(raw&&raw.length<=131072,'Brain returned no bounded final document',409);
-      const document=validateBrainDocument(JSON.parse(raw),this.orchestrator.accounts());const message=this.message(c,request);message.text=document.reply;message.status='completed';message.error=null;message.brainDocument=document;this.userMessage(c,request).status='completed';
+      const document=validateBrainDocument(JSON.parse(raw),this.orchestrator.accounts());const message=this.message(c,request);message.text=document.reply;message.status='completed';message.error=null;message.brainDocument=document;this.userMessage(c,request).status='completed';this.userMessage(c,request).error=null;
       if(document.delegation){if(!request.projectId||!request.autoRun||request.stopRequested)message.delegation={projectId:request.projectId,planVersion:null,taskIds:[],status:request.stopRequested?'cancelled':'proposal'};else{
         // Source ids make this document idempotent across a crash between core and chat persistence.
         message.delegation={projectId:request.projectId,planVersion:null,taskIds:[],status:'delegating'};this.save();
         try{message.delegation=await this.orchestrator.delegateFromConversation({projectId:request.projectId,document:document.delegation,sourceConversationId:c.id,sourceMessageId:message.id});}catch(error){message.delegation={projectId:request.projectId,planVersion:null,taskIds:[],status:'error',error:error.message};c.error='Delegation was blocked: '+error.message;}
       }}
-      request.status='completed';request.updatedAt=c.updatedAt=stamp();c.status='idle';if(message.delegation?.status!=='error')c.error=null;this.detach(c);this.save();
+      request.status='completed';request.error=null;request.updatedAt=c.updatedAt=stamp();c.status='idle';if(message.delegation?.status!=='error')c.error=null;this.detach(c);this.save();
     }catch(error){if(error.persistence)this.persistenceFailure(c,request,error);else this.failure(c,request,'Invalid brain result: '+error.message);}finally{request.finishing=false;this.saveSafely(c,request);}
   }
   async get(id,{refresh=true}={}) {
-    const c=this.conversation(id);if(refresh&&active.has(c.status))await this.refresh(id);return c;
+    const c=this.conversation(id);if(refresh&&active.has(c.status))await this.refresh(id);else if(refresh)await this.reconcileCompletedError(c);return c;
+  }
+  async reconcileCompletedError(c) {
+    const request=this.state.requests.findLast(r=>r.conversationId===c.id);
+    if(!request||request.status!=='completed'||!request.error||!request.threadId||!request.turnId)return;
+    if(Date.now()-(this.refreshTimes.get(c.id)||0)<1000)return;
+    this.refreshTimes.set(c.id,Date.now());
+    try {
+      const connection=await this.connection(request.profileId),response=await connection.rpc('thread/read',{threadId:request.threadId,includeTurns:true},15000);
+      const turn=(response?.thread?.turns||[]).find(t=>t.id===request.turnId);
+      if(turn?.status!=='completed')return;
+      const document=validateBrainDocument(JSON.parse(lastAnswer(turn.items)),this.orchestrator.accounts());
+      const message=this.message(c,request);
+      if(message?.status!=='completed'||message.text!==document.reply)return;
+      request.error=null;this.userMessage(c,request).error=null;this.save();
+    }catch{/* Retain historical error until exact completion can be verified; never dispatch. */}
   }
   async refresh(id) {
     const c=this.conversation(id),request=this.current(c);if(!request||!request.threadId||Date.now()-(this.refreshTimes.get(id)||0)<1000)return c;
     this.refreshTimes.set(id,Date.now());
-    try{const connection=await this.connection(request.profileId);const response=await connection.rpc('thread/read',{threadId:request.threadId,includeTurns:true},15000);const turns=response?.thread?.turns||[];let matches=request.turnId?turns.filter(t=>t.id===request.turnId):turns.filter(t=>(t.items||[]).some(i=>i.type==='userMessage'&&(i.content||[]).some(part=>part.type==='text'&&part.text?.includes(`[10X-CONVERSATION-REQUEST:${request.requestId}]`))));if(matches.length!==1){this.uncertain(c,request,'Exact native turn could not be identified; no automatic resend');return c;}const turn=matches[0];request.turnId=turn.id;if(turn.status==='inProgress'){request.status=c.status='running';const actual=lastAnswer(turn.items);if(actual){request.raw=actual;this.message(c,request).text=partialReply(actual);}this.save();}else await this.finish(c,request,turn);}catch(error){if(error.persistence)this.persistenceFailure(c,request,error);else this.uncertain(c,request,error.message);}return c;
+    try{const connection=await this.connection(request.profileId);const response=await connection.rpc('thread/read',{threadId:request.threadId,includeTurns:true},15000);const turns=response?.thread?.turns||[];let matches=request.turnId?turns.filter(t=>t.id===request.turnId):turns.filter(t=>(t.items||[]).some(i=>i.type==='userMessage'&&(i.content||[]).some(part=>part.type==='text'&&part.text?.includes(`[10X-CONVERSATION-REQUEST:${request.requestId}]`))));if(matches.length===0&&this.live.get(c.id)?.request===request&&Date.now()-Date.parse(request.dispatchAt||request.createdAt)<5000)return c;if(matches.length!==1){this.uncertain(c,request,'Exact native turn could not be identified; no automatic resend');return c;}const turn=matches[0];request.turnId=turn.id;if(turn.status==='inProgress'){request.status=c.status='running';const actual=lastAnswer(turn.items);if(actual){request.raw=actual;this.message(c,request).text=partialReply(actual);}this.save();}else await this.finish(c,request,turn);}catch(error){if(error.persistence)this.persistenceFailure(c,request,error);else this.uncertain(c,request,error.message);}return c;
   }
   async stop(id) {
     const c=this.conversation(id),request=this.current(c);requireValue(request,'Conversation has no active turn',409);if(!request.threadId||!request.turnId)return {supported:false,acknowledged:false,stopped:false,error:'Native turn receipt is unavailable; stop cannot be confirmed'};
