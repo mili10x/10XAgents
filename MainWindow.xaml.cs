@@ -45,11 +45,23 @@ namespace TenXMultiSpace
             }
             catch{ }
             Loaded+=MainWindow_Loaded;
+            SourceInitialized+=(_,_)=>ApplyDarkTitleBar(new System.Windows.Interop.WindowInteropHelper(this).Handle);
             Closing+=MainWindow_Closing;
         }
 
         [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr handle,int command);
         [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr handle);
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr handle,int attribute,ref int value,int size);
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr handle,int attribute,out int value,int size);
+        private void ApplyDarkTitleBar(IntPtr handle)
+        {
+            int dark=1,caption=0x001b1715,text=0x00f2f0f0;
+            var darkResult=DwmSetWindowAttribute(handle,20,ref dark,sizeof(int));
+            var captionResult=DwmSetWindowAttribute(handle,35,ref caption,sizeof(int));
+            var textResult=DwmSetWindowAttribute(handle,36,ref text,sizeof(int));
+            var readResult=DwmGetWindowAttribute(handle,35,out var actualCaption,sizeof(int));
+            File.AppendAllText(_startupLog,$"Title bar dark: mode={darkResult}, caption={captionResult}, text={textResult}, read={readResult}, colorref={actualCaption:x8}"+Environment.NewLine);
+        }
         private async void MainWindow_Loaded(object sender,RoutedEventArgs e)
         {
             try
