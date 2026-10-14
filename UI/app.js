@@ -3,12 +3,15 @@
   const root = document.getElementById('app');
   const modal = document.getElementById('modal');
   const PREF_KEY = '10xagents-presentation-v1';
-  const views = { overview: 'داشبورد', projects: 'پروژه‌ها', project: 'فضای پروژه', roles: 'تیم ایجنت‌ها', accounts: 'حساب‌ها', github: 'GitHub' };
+  const views = { overview: 'داشبورد', conversations: 'گفتگوها', projects: 'پروژه‌ها', project: 'فضای پروژه', roles: 'تیم ایجنت‌ها', accounts: 'حساب‌ها', github: 'GitHub' };
   const icons = {
     grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
     folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
     agents: '<circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M12 7v4M5 16v-5h14v5"/>',
     plus: '<path d="M12 5v14M5 12h14"/>', chevron: '<path d="m14 7-5 5 5 5"/>',
+    chat: '<path d="M21 11a8 8 0 0 1-8 8H6l-4 3V11a9 9 0 0 1 19 0Z"/><path d="M7 10h10M7 14h6"/>',
+    mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/>',
+    send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
     github: '<path d="M9 21v-4c-4 1-4-2-6-2m12 6v-4c0-1 .2-2-1-3 4-.5 5-2 5-5 0-1-.3-2-1-3 .3-1 .3-2 0-3-2 0-3 1-3 1a11 11 0 0 0-6 0S8 3 6 3c-.3 1-.3 2 0 3-.7 1-1 2-1 3 0 3 1 4.5 5 5-1 1-1 2-1 3v4"/>',
     spark: '<path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z"/>',
     doc: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8 13h8M8 17h6"/>',
@@ -26,19 +29,24 @@
   const arr = value => Array.isArray(value) ? value : [];
   const date = value => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('fa-IR', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tehran' }) : '—';
   const safeUrl = value => { try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) ? url.href : ''; } catch { return ''; } };
-  let pref = { view: 'overview', projectId: null, tab: 'tasks' };
+  let pref = { view: 'overview', projectId: null, tab: 'tasks', conversationId: null };
   try {
     const saved = JSON.parse(localStorage.getItem(PREF_KEY));
     if (saved && views[saved.view]) pref.view = saved.view;
     if (typeof saved?.projectId === 'string') pref.projectId = saved.projectId;
+    if (typeof saved?.conversationId === 'string') pref.conversationId = saved.conversationId;
     if (['tasks', 'document', 'team', 'activity', 'git'].includes(saved?.tab)) pref.tab = saved.tab;
   } catch {}
   // All operational data comes from the authenticated runtime. Preferences contain no missions or reviews.
-  let state = { accounts: [], roles: [], projects: [], tasks: [], events: [], capabilities: {}, errors: [] };
+  let state = { accounts: [], roles: [], projects: [], tasks: [], events: [], conversations: [], conversationCapabilities: {}, capabilities: {}, errors: [] };
   let connected = false, loading = true, lastReceivedAt = 0, connectionError = '', actionError = '', pending = '', readBusy = false;
   let menuOpen = false, selectedTaskId = null, taskFilter = 'all', search = '', toastTimer, stateSignature = '';
   const diffCache = new Map(), gitCache = new Map(), nativeRequests = new Map();
   let github = { status: 'unread', repositories: [], error: '', readAt: null, login: '' };
+  const DEFAULT_MODEL = 'gpt-6.1-sol';
+  const modelsByAccount = new Map(), conversationDetails = new Map(), chatDrafts = new Map(), conversationReadFailures = new Map();
+  let chatSelection = { profileId: '', model: DEFAULT_MODEL, projectId: null, autoRun: false };
+  let chatError = '', chatReading = false, chatSending = false, modelRequest = 0, recording = null, chatPrimed = false;
   const project = id => state.projects.find(p => p.id === (id || pref.projectId));
   const task = id => state.tasks.find(t => t.id === id);
   const account = id => state.accounts.find(a => a.id === id);
@@ -83,9 +91,9 @@
     const el = document.getElementById('toast'); el.textContent = message; el.classList.add('visible');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('visible'), 5000);
   }
-  function setView(view) { pref.view = view; menuOpen = false; savePref(); render(); }
+  function setView(view) { if(view!=='conversations')stopRecording(false);pref.view = view; menuOpen = false; savePref(); render();if(view==='conversations')openChat(); }
   function openProject(id, taskId = null) {
-    if (!project(id)) return; pref.projectId = id; pref.view = 'project'; pref.tab = 'tasks'; selectedTaskId = taskId;
+    if (!project(id)) return;stopRecording(false); pref.projectId = id; pref.view = 'project'; pref.tab = 'tasks'; selectedTaskId = taskId;
     search = ''; taskFilter = 'all'; menuOpen = false; savePref(); render();
   }
   function connectionNotice() {
@@ -98,20 +106,23 @@
   }
   function render() {
     const p = project();
-    const scope = `${pref.view}:${pref.projectId}:${pref.tab}`;
+    const scope = `${pref.view}:${pref.projectId}:${pref.tab}:${pref.conversationId}`;
     const scroll = root.dataset.scope === scope ? root.querySelector('.main-scroll')?.scrollTop || 0 : 0;
-    const nav = [['overview','grid','داشبورد'], ['projects','folder','پروژه‌ها'], ['roles','agents','ایجنت‌ها'], ['accounts','link','حساب‌ها'], ['github','github','GitHub']];
+    const chatScroll=root.querySelector('.chat-messages'),chatTop=chatScroll?.scrollTop||0,chatBottom=chatScroll?chatScroll.scrollHeight-chatScroll.scrollTop-chatScroll.clientHeight<80:true;
+    const composerFocused=document.activeElement?.id==='chat-text',caret=composerFocused?document.activeElement.selectionStart:null;
+    const nav = [['overview','grid','داشبورد'], ['conversations','chat','گفتگوها'], ['projects','folder','پروژه‌ها'], ['roles','agents','ایجنت‌ها'], ['accounts','link','حساب‌ها'], ['github','github','GitHub']];
     root.innerHTML = `<div class="shell ${menuOpen ? 'nav-open' : ''}">
       <aside class="sidebar"><div class="brand"><span class="brand-mark">10X</span><div class="brand-text"><strong>10XAgents</strong><small>فضای کار خصوصی</small></div></div>
       ${btn('پروژه جدید', 'new-project', 'plus', 'workspace-chip', disabled('create_project'))}
       <nav class="nav" aria-label="ناوبری اصلی">${nav.map(([v,i,label]) => `<button type="button" class="nav-btn ${pref.view === v ? 'active' : ''}" data-view="${v}" title="${label}">${ico(i)}<span>${label}</span>${v === 'accounts' ? `<span class="nav-count">${n(state.accounts.length)}</span>` : ''}</button>`).join('')}</nav>
-      <div class="sidebar-projects"><div class="nav-section-title"><span>پروژه‌ها</span><span>${n(state.projects.length)}</span></div>${state.projects.map(x => `<button type="button" class="sidebar-project ${x.id === pref.projectId && pref.view === 'project' ? 'active' : ''}" data-project="${esc(x.id)}" title="${esc(x.name)}"><span class="project-glyph">${ico('folder')}</span><span class="project-label" dir="auto">${esc(x.name)}</span><small>${n(tasksFor(x).length)}</small></button>`).join('')}</div>
       <div class="sidebar-bottom"><a class="profile-link" href="/legacy" title="مدیریت حساب‌ها">${ico('link')}<span><strong>مدیریت حساب‌ها</strong><small>گردش‌کار MultiSpace</small></span></a><div class="local-indicator"><i class="dot ${current() ? '' : 'offline'}"></i><span>${current() ? 'منبع متصل' : 'وضعیت تازه در دسترس نیست'}</span>${ico('lock')}</div></div></aside>
       <div class="main"><header class="topbar"><div class="breadcrumb"><button type="button" class="menu-toggle" data-act="menu" aria-label="باز کردن منو">${ico('menu')}</button>${ico(pref.view === 'project' ? 'folder' : 'grid')}<strong dir="auto">${esc(pref.view === 'project' ? p?.name || 'پروژه' : views[pref.view])}</strong></div><div class="top-actions"><span class="prototype-label">نسخه خصوصی</span><button type="button" class="live-badge ${current() ? 'connected' : 'stale'}" data-act="refresh" ${readBusy ? 'disabled' : ''} title="خواندن وضعیت">${ico('refresh')}<span>${loading ? 'خواندن…' : current() ? 'متصل' : 'قطع / کهنه'}</span><small>${date(state.readAt)}</small></button></div></header>
       ${connectionNotice()}${actionError ? `<div class="connection-alert" role="alert">${esc(actionError)}${btn('بستن', 'dismiss-error', 'close')}</div>` : ''}
-      <main class="content workspace-content">${pref.view === 'project' && p ? projectView(p) : `<div class="main-scroll overview-scroll">${pref.view === 'accounts' ? accountsView() : pref.view === 'roles' ? rolesView() : pref.view === 'github' ? githubView() : pref.view === 'projects' ? projectsView() : overviewView()}</div>`}</main>
+      <main class="content workspace-content">${pref.view === 'conversations' ? conversationsView() : pref.view === 'project' && p ? projectView(p) : `<div class="main-scroll overview-scroll">${pref.view === 'accounts' ? accountsView() : pref.view === 'roles' ? rolesView() : pref.view === 'github' ? githubView() : pref.view === 'projects' ? projectsView() : overviewView()}</div>`}</main>
       <footer class="workspace-footer"><span><i class="dot ${current() ? '' : 'offline'}"></i>${pending ? 'درخواست: ' + esc(pending) : 'وضعیت از API واقعی'}<b>·</b>${date(state.readAt)}</span><span>${ico('lock')}پایان پاسخ ≠ پذیرش نتیجه</span></footer></div></div>`;
     root.dataset.scope = scope; const scroller = root.querySelector('.main-scroll'); if (scroller) scroller.scrollTop = scroll;
+    const chatNext=root.querySelector('.chat-messages');if(chatNext)chatNext.scrollTop=chatBottom?chatNext.scrollHeight:chatTop;
+    if(composerFocused){const input=root.querySelector('#chat-text');input?.focus();try{input?.setSelectionRange(caret,caret);}catch{}}
     if (modal.open && modal.dataset.taskId) validateDiffModal();
   }
   function head(title, subtitle, actions = '') { return `<div class="overview-heading"><div><h1>${esc(title)}</h1><p>${esc(subtitle)}</p></div><div class="controls-row">${actions}</div></div>`; }
@@ -208,6 +219,181 @@
     return `${head('مخزن‌های GitHub','فهرست فقط با GitHub CLI و ورود موجود، به‌صورت زنده خوانده می‌شود.',btn('خواندن زنده','github-read','refresh','primary',disabled('github_repos')))}${github.status === 'unread' ? '<p class="source-note">هنوز در این نشست خواندن زنده انجام نشده است. URL مخزن را می‌توانید هنگام ایجاد پروژه دستی وارد کنید.</p>' : github.error ? `<div class="connection-alert" role="alert">${esc(github.error)}</div>` : `<p class="source-note">خواندن در ${date(github.readAt)} ${github.login ? ' · ' + esc(github.login) : ''}. این خواندن، مجوز انتشار یا امکان نوشتن را ثابت نمی‌کند.</p>`}
       ${github.status === 'read' ? section('مخزن‌های خوانده‌شده',github.repositories.length,github.repositories.length ? `<div class="data-scroll"><table class="data-table"><thead><tr><th>مخزن</th><th>شاخه</th><th>دسترسی</th><th>پروژه</th></tr></thead><tbody>${github.repositories.map(r => `<tr><td>${safeUrl(r.url) ? `<a class="repo-name" href="${esc(safeUrl(r.url))}" target="_blank" rel="noreferrer">${esc(r.nameWithOwner || r.fullName || r.name || r.url)}</a>` : esc(r.name || 'نام ثبت نشده')}</td><td dir="ltr">${esc(r.branch || r.defaultBranchRef?.name || '—')}</td><td>${r.isPrivate === true || r.visibility === 'PRIVATE' || r.visibility === 'private' ? 'خصوصی' : r.isPrivate === false || r.visibility ? 'عمومی' : 'نامشخص'}</td><td>${btn('ایجاد پروژه','new-project','plus','small',disabled('create_project'),`data-repo-url="${esc(safeUrl(r.url))}" data-repo-branch="${esc(r.branch || r.defaultBranchRef?.name || '')}"`)}</td></tr>`).join('')}</tbody></table></div>` : empty('مخزنی از خواندن زنده برنگشت.')) : ''}`;
   }
+  function chatKey() { return pref.conversationId || '__new__'; }
+  function chatDraft() { const key=chatKey();if(!chatDrafts.has(key))chatDrafts.set(key,{text:'',files:[],error:'',requestId:null,unknown:false});return chatDrafts.get(key); }
+  function chatConversation() { return conversationDetails.get(pref.conversationId)?.data || null; }
+  const conversationBusy = c => !!c && ['running','preparing','stopping','unknown_delivery'].includes(c.status);
+  const modelId = m => m.model || m.id;
+  const modelName = m => modelId(m) === DEFAULT_MODEL ? 'GPT 6.1 SOL' : m.displayName || modelId(m);
+  function modelReady() { const catalog=modelsByAccount.get(chatSelection.profileId);return catalog?.available===true && arr(catalog.models).some(m=>modelId(m)===chatSelection.model); }
+  function configurationChanged(c) { return !!c && (c.profileId!==chatSelection.profileId || c.model!==chatSelection.model || (c.projectId||null)!==(chatSelection.projectId||null) || !!c.autoRun!==!!chatSelection.autoRun); }
+  function chatStatusLabel(value) { return ({idle:'آمادهٔ گفتگو',running:'در حال پردازش',preparing:'آماده‌سازی',stopping:'درخواست توقف',error:'خطای ثبت‌شده',failed:'ناموفق',unknown_delivery:'دریافت / نتیجه نامشخص',cancelled:'لغو ثبت‌شده',interrupted:'وقفهٔ تأییدشده',complete:'پاسخ ثبت‌شده',completed:'پاسخ ثبت‌شده',proposal:'پیشنهاد / اجرا نشده'})[value] || value || 'وضعیت ثبت نشده'; }
+  function conversationList() {
+    return arr(state.conversations).length ? state.conversations.map(c=>`<button type="button" class="conversation-item ${c.id===pref.conversationId?'active':''}" data-conversation="${esc(c.id)}"><strong>${esc(c.title || 'گفتگو')}</strong><small>${esc(typeof c.lastMessage==='string'?c.lastMessage:c.lastMessage?.text || chatStatusLabel(c.status))}</small><time>${date(c.updatedAt)}</time></button>`).join('') : '<p class="conversation-list-empty">هنوز گفتگویی ثبت نشده است.</p>';
+  }
+  function conversationsView() {
+    const c=chatConversation(),draft=chatDraft(),busy=conversationBusy(c),catalog=modelsByAccount.get(chatSelection.profileId),changed=configurationChanged(c);
+    const supported=arr(state.conversationCapabilities.brainProviders).includes(account(chatSelection.profileId)?.provider);
+    const selectedModels=arr(catalog?.models),defaultExists=selectedModels.some(m=>modelId(m)===DEFAULT_MODEL);
+    const missingSelected=!selectedModels.some(m=>modelId(m)===chatSelection.model);
+    let modelNote=!chatSelection.profileId?'حساب را انتخاب کنید.':catalog?.loading?'در حال خواندن مدل‌های واقعی حساب…':catalog?.error || (!catalog?'فهرست مدل‌های این حساب هنوز خوانده نشده است.':!modelReady()?'مدل انتخاب‌شده در این حساب در دسترس نیست؛ مدل دیگری خودکار جایگزین نمی‌شود.':'مدل از فهرست واقعی حساب انتخاب شده است.');
+    if(chatSelection.profileId&&!supported)modelNote='این سرویس برای مغز گفتگو پشتیبانی نمی‌شود. حساب Codex انتخاب کنید.';
+    const audio=state.conversationCapabilities.audio,voiceAvailable=audio?.available===true;
+    const captureAvailable=!!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder && (window.AudioContext || window.webkitAudioContext));
+    return `<section class="chat-shell"><aside class="conversation-rail"><header><h2>گفتگوها</h2>${btn('جدید','chat-new','plus','small',chatSending)}</header><div class="conversation-items">${conversationList()}</div><p class="conversation-rail-note">تاریخچه در محیط خصوصی ذخیره می‌شود.</p></aside><div class="chat-workspace">
+      <header class="chat-head"><div><span class="chat-eyebrow">${ico('spark')}مغز سیستم</span><h1>${esc(c?.title || 'گفتگوی جدید')}</h1><p class="chat-state">${esc(c?chatStatusLabel(c.status):'حساب، مدل و زمینه را انتخاب کنید')}</p></div><div class="controls-row">${btn('تازه‌خوانی','chat-refresh','refresh','small',chatReading)}${busy?btn('درخواست توقف','chat-stop','close','danger small',chatSending||!current()):''}</div></header>
+      <details class="chat-configuration" ${!c||changed?'open':''}><summary><span>${esc(accountName(chatSelection.profileId))}</span><b>·</b><span dir="ltr">${chatSelection.model===DEFAULT_MODEL?'GPT 6.1 SOL':esc(chatSelection.model)}</span><b>·</b><span>${esc(project(chatSelection.projectId)?.name || 'بدون زمینهٔ پروژه')}</span>${chatSelection.autoRun?'<span class="auto-run-label">اجرای پروژه فعال</span>':''}</summary><div class="chat-config-grid"><div class="field"><label for="chat-account">حساب واقعی</label><select id="chat-account" ${busy||chatSending?'disabled':''}><option value="">انتخاب حساب</option>${state.accounts.map(a=>`<option value="${esc(a.id)}" ${a.id===chatSelection.profileId?'selected':''}>${esc(a.name || a.id)} · ${esc(a.provider)}</option>`).join('')}</select></div><div class="field"><label for="chat-model">مدل</label><select id="chat-model" ${busy||chatSending||catalog?.loading?'disabled':''}>${!defaultExists?`<option value="${DEFAULT_MODEL}" ${chatSelection.model===DEFAULT_MODEL?'selected':''}>GPT 6.1 SOL — ${catalog?.loading?'در حال بررسی':'در دسترس نیست / بررسی نشده'}</option>`:''}${missingSelected&&chatSelection.model!==DEFAULT_MODEL?`<option value="${esc(chatSelection.model)}" selected>${esc(chatSelection.model)} — در دسترس نیست</option>`:''}${selectedModels.map(m=>`<option value="${esc(modelId(m))}" ${modelId(m)===chatSelection.model?'selected':''}>${esc(modelName(m))}</option>`).join('')}</select></div><div class="field"><label for="chat-project">زمینهٔ پروژه</label><select id="chat-project" ${busy||chatSending?'disabled':''}><option value="">بدون پروژه؛ فقط گفتگو</option>${state.projects.map(p=>`<option value="${esc(p.id)}" ${p.id===chatSelection.projectId?'selected':''}>${esc(p.name)}</option>`).join('')}</select></div><label class="auto-run-control"><input id="chat-auto-run" type="checkbox" ${chatSelection.autoRun?'checked':''} ${busy||chatSending||!chatSelection.projectId?'disabled':''}><span>اجازهٔ اجرای کار در پروژهٔ انتخاب‌شده<small>کارها از صف واقعی و ورک‌تری مستقل اجرا می‌شوند؛ پذیرش و ادغام دستی می‌ماند.</small></span></label></div><div class="chat-config-bottom"><p class="${modelReady()?'source-note':'error'}">${esc(modelNote)}</p><div class="controls-row">${btn('خواندن مدل‌ها','chat-models','refresh','small',!chatSelection.profileId||catalog?.loading||busy)}${btn(c?'ذخیرهٔ تنظیمات':'ثبت گفتگو','chat-save','check','small',chatSending||busy||!current()||!chatSelection.profileId||!supported||(!changed&&!!c))}</div></div></details>
+      <div class="chat-error" role="alert">${esc(chatError || c?.error || '')}</div><div class="chat-messages" role="log" aria-label="پیام‌های گفتگو" aria-live="polite" aria-relevant="additions text">${conversationMessages(c)}</div><div class="chat-live-activity">${conversationActivity(c)}</div>
+      <div class="chat-composer"><div class="draft-attachments">${draftAttachments(draft)}</div><label for="chat-text" class="sr-only">پیام به مغز سیستم</label><textarea id="chat-text" rows="3" maxlength="12000" placeholder="هدف، سؤال یا کاری که می‌خواهید انجام شود…" ${chatSending||draft.unknown?'readonly':''}>${esc(draft.text)}</textarea><div class="composer-error error" role="alert">${esc(draft.error)}</div><div class="composer-actions"><div class="controls-row">${btn('پیوست','chat-attach','link','small',chatSending||draft.unknown||draft.files.length>=attachmentLimit())}${recording?`${btn(recording.processing?'تبدیل صدا…':recording.requesting?'لغو درخواست میکروفون':'پایان ضبط','chat-record-stop','mic','small recording',recording.processing)}${btn('لغو ضبط','chat-record-cancel','close','small',recording.processing)}`:btn('ضبط صدا','chat-record','mic','small',!captureAvailable||chatSending||draft.unknown||draft.files.length>=attachmentLimit())}<span class="recording-time" role="status">${recording?.requesting?'در انتظار اجازهٔ میکروفون…':recording&&!recording.processing?'در حال ضبط · '+n(Math.min(120,Math.floor((Date.now()-recording.startedAt)/1000)))+' ثانیه':''}</span></div>${btn(chatSending?'در حال ارسال…':'ارسال','chat-send','send','primary',!canSendChat())}</div><input id="chat-files" type="file" multiple hidden><p class="composer-note">پیوست و ضبط فقط با زدن ارسال آپلود می‌شوند. ${changed?'تنظیمات جدید را ابتدا ذخیره کنید.':busy?'تا پایان یا توقف تأییدشدهٔ نوبت، پیام تازه ارسال نمی‌شود.':!voiceAvailable?'رونویسی صدا در این محیط در دسترس نیست؛ از متن استفاده کنید یا محدودیت را بررسی کنید.':'صدا پیش از پاسخ، جداگانه رونویسی می‌شود.'}</p>${!voiceAvailable&&audio?.error?`<p class="source-note">${esc(audio.error)}</p>`:''}${!captureAvailable?'<p class="source-note">ضبط در این مرورگر پشتیبانی نمی‌شود؛ فایل صدا یا متن را انتخاب کنید.</p>':''}</div>
+    </div></section>`;
+  }
+  function attachmentUrl(a) { return typeof a?.url==='string' && /^\/api\/attachments\/[a-zA-Z0-9-]+$/.test(a.url)?a.url:''; }
+  function attachedMedia(a) {
+    const url=attachmentUrl(a);if(!url)return `<span class="attachment-unavailable">${esc(a.name)} · مسیر پیوست معتبر نیست</span>`;
+    return `<div class="message-attachment">${a.kind==='image'?`<a href="${esc(url)}" target="_blank" rel="noreferrer"><img src="${esc(url)}" alt="${esc(a.name)}" loading="lazy"></a>`:a.kind==='audio'?`<audio controls preload="metadata" src="${esc(url)}" aria-label="${esc(a.name)}"></audio>`:`<a class="file-link" href="${esc(url)}" target="_blank" rel="noreferrer">${ico('doc')}${esc(a.name)}</a>`}<small>${esc(a.name)} · ${n(Math.ceil((a.size||0)/1024))} KB</small>${a.transcript?`<details><summary>رونویسی ثبت‌شده</summary><p>${esc(a.transcript)}</p></details>`:''}</div>`;
+  }
+  function conversationMessages(c) {
+    if(!c)return `<div class="chat-empty"><span class="chat-empty-icon">${ico('spark')}</span><h2>از اینجا شروع کنید</h2><p>حساب و مدل واقعی را انتخاب کنید، سؤال بپرسید یا هدف پروژه را توضیح دهید.</p><p>با انتخاب پروژه و اجازهٔ اجرا، نتیجه به کارهای واقعی همان پروژه متصل می‌شود.</p></div>`;
+    if(!arr(c.messages).length)return '<div class="chat-empty"><h2>گفتگو ثبت شد</h2><p>اولین پیام را بنویسید یا پیوست را انتخاب کنید.</p></div>';
+    return c.messages.map(m=>`<article class="chat-message ${esc(m.role)}"><header><span>${m.role==='user'?'شما':m.role==='assistant'?'مغز سیستم':'رویداد سیستم'}</span><time>${date(m.createdAt)}</time><small>${esc(chatStatusLabel(m.status))}</small></header>${m.text?`<div class="message-text" dir="auto">${esc(m.text)}</div>`:m.status==='running'?'<p class="message-wait">در انتظار بخش بعدی پاسخ…</p>':''}${m.error?`<p class="error">${esc(m.error)}</p>`:''}${arr(m.attachments).length?`<div class="message-attachments">${m.attachments.map(attachedMedia).join('')}</div>`:''}${m.delegation?`<div class="message-delegation"><span>${esc(chatStatusLabel(m.delegation.status))} · طرح ${n(m.delegation.planVersion)}</span>${project(m.delegation.projectId)?`<button type="button" data-project="${esc(m.delegation.projectId)}">مشاهدهٔ پروژه ${ico('chevron')}</button>`:''}${arr(m.delegation.taskIds).map(id=>{const t=task(id);return t?`<button type="button" data-task="${esc(id)}">${esc(t.title)} ${badge(t)}</button>`:`<span class="source-note">شناسهٔ کار ثبت‌شده: ${esc(id)}؛ وضعیت هنوز خوانده نشده است.</span>`;}).join('')}</div>`:''}</article>`).join('');
+  }
+  function conversationActivity(c) {
+    if(!c)return '';const ids=new Set(arr(c.messages).flatMap(m=>arr(m.delegation?.taskIds))),tasks=state.tasks.filter(t=>ids.has(t.id));
+    const events=state.events.filter(e=>ids.has(e.taskId)).slice(-12);
+    if(!tasks.length&&!events.length)return '';
+    return `<details class="conversation-activity"><summary>${ico('activity')}فعالیت واقعی پروژه · ${n(tasks.length)} کار</summary><div>${tasks.map(t=>`<button type="button" data-task="${esc(t.id)}"><span>${esc(t.title)}</span>${badge(t)}</button>`).join('')}${events.map(e=>`<p>${esc(e.message)}<time>${date(e.at)}</time></p>`).join('')}</div></details>`;
+  }
+  function draftAttachments(draft) {
+    return draft.files.map(f=>`<div class="draft-file">${f.kind==='image'?`<img src="${esc(f.preview)}" alt="${esc(f.file.name)}">`:f.kind==='audio'?`<audio controls preload="metadata" src="${esc(f.preview)}" aria-label="پیش‌شنوی ${esc(f.file.name)}"></audio>`:ico('doc')}<span>${esc(f.file.name)}<small>${n(Math.ceil(f.file.size/1024))} KB · ${f.uploaded?'آپلود شده؛ ارسال پیام باقی است':'ارسال نشده'}</small></span>${btn('حذف','chat-remove-file','close','small',chatSending||draft.unknown,`data-file-id="${esc(f.id)}"`)}</div>`).join('');
+  }
+  function attachmentLimit() { return Number(state.conversationCapabilities.maxAttachments)||8; }
+  function canSendChat() { const c=chatConversation(),d=chatDraft();return current()&&!pending&&!chatSending&&!recording&&!d.unknown&&!conversationBusy(c)&&!configurationChanged(c)&&modelReady()&&arr(state.conversationCapabilities.brainProviders).includes(account(chatSelection.profileId)?.provider)&&!!(d.text.trim()||d.files.length); }
+  function updateChatView() {
+    if(pref.view!=='conversations'||!root.querySelector('.chat-shell'))return;
+    const c=chatConversation(),d=chatDraft(),list=root.querySelector('.conversation-items');if(list)list.innerHTML=conversationList();
+    const messages=root.querySelector('.chat-messages'),signature=JSON.stringify(c?.messages||[]);
+    if(messages&&messages.dataset.signature!==signature){const atBottom=messages.scrollHeight-messages.scrollTop-messages.clientHeight<80,top=messages.scrollTop;messages.innerHTML=conversationMessages(c);messages.dataset.signature=signature;messages.scrollTop=atBottom?messages.scrollHeight:top;}
+    const activity=root.querySelector('.chat-live-activity');if(activity)activity.innerHTML=conversationActivity(c);
+    const stateEl=root.querySelector('.chat-state');if(stateEl)stateEl.textContent=c?chatStatusLabel(c.status):'حساب، مدل و زمینه را انتخاب کنید';
+    const err=root.querySelector('.chat-error');if(err)err.textContent=chatError||c?.error||'';
+    const send=root.querySelector('[data-act="chat-send"]');if(send)send.disabled=!canSendChat();
+    const draftError=root.querySelector('.composer-error');if(draftError)draftError.textContent=d.error;
+    const textarea=root.querySelector('#chat-text');if(textarea)textarea.readOnly=chatSending||d.unknown;
+    const stop=root.querySelector('[data-act="chat-stop"]');if(conversationBusy(c)!==!!stop){render();return;}
+  }
+  async function readApi(url) {
+    const response=await fetch(url,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000)});let result;
+    try{result=await response.json();}catch{throw new Error(`پاسخ معتبر از API دریافت نشد (${response.status}).`);}
+    if(!response.ok||result.ok!==true)throw new Error(result.error||`خواندن ناموفق (${response.status}).`);return result.data;
+  }
+  async function loadModels(profileId,force=false) {
+    if(!profileId)return;const old=modelsByAccount.get(profileId);if(old?.loading||(!force&&old))return;
+    const request=++modelRequest;modelsByAccount.set(profileId,{loading:true,available:false,models:[]});if(pref.view==='conversations')render();
+    try{const data=await readApi('/api/models?profileId='+encodeURIComponent(profileId));modelsByAccount.set(profileId,{...data,loading:false,models:arr(data?.models),available:data?.available===true,error:data?.error||''});}
+    catch(e){modelsByAccount.set(profileId,{loading:false,available:false,models:[],error:e.message});}
+    if(request===modelRequest&&pref.view==='conversations'&&chatSelection.profileId===profileId)render();
+  }
+  async function readConversation(id,force=false) {
+    if(!id||chatReading)return;if(!force&&(conversationReadFailures.get(id)||0)>=2)return;if(force)conversationReadFailures.set(id,0);const cached=conversationDetails.get(id),summary=state.conversations.find(c=>c.id===id);
+    if(!force&&cached&&!conversationBusy(cached.data)&&summary?.updatedAt===cached.data.updatedAt)return;
+    chatReading=true;
+    try{const data=await readApi('/api/conversations/'+encodeURIComponent(id));if(data?.id!==id||!Array.isArray(data.messages))throw new Error('ساختار گفتگو با قرارداد تطبیق ندارد.');conversationDetails.set(id,{data,at:Date.now()});
+      const draft=chatDrafts.get(id);if(draft?.unknown&&data.messages.some(m=>m.requestId===draft.requestId)){clearDraft(draft);draft.error='دریافت این پیام در تاریخچه تأیید شد؛ دوباره ارسال نشد.';}
+      conversationReadFailures.set(id,0);chatError='';if(pref.conversationId===id){updateChatView();}
+    }catch(e){const failures=(conversationReadFailures.get(id)||0)+1;conversationReadFailures.set(id,failures);chatError=e.message+(failures>=2?' خواندن خودکار پس از دو خطا متوقف شد؛ تازه‌خوانی را بزنید.':'');if(pref.view==='conversations')updateChatView();}finally{chatReading=false;const refresh=root.querySelector('[data-act="chat-refresh"]');if(refresh)refresh.disabled=false;}
+  }
+  async function openChat(id=pref.conversationId) {
+    chatPrimed=true;
+    if(id){await readConversation(id,true);const c=conversationDetails.get(id)?.data;if(c){chatSelection={profileId:c.profileId,model:c.model,projectId:c.projectId||null,autoRun:!!c.autoRun};}}
+    else if(!chatSelection.profileId)chatSelection.profileId=state.accounts.find(a=>a.provider==='codex')?.id || '';
+    if(pref.view==='conversations')render();await loadModels(chatSelection.profileId);
+  }
+  async function selectConversation(id) {stopRecording(false);pref.conversationId=id;pref.view='conversations';savePref();chatError='';render();await openChat(id);}
+  function clearDraft(draft) {draft.files.forEach(f=>{if(f.preview)URL.revokeObjectURL(f.preview);});Object.assign(draft,{text:'',files:[],requestId:null,unknown:false});}
+  function addFiles(files,key=chatKey()) {
+    const d=chatDrafts.get(key)||{text:'',files:[],error:'',requestId:null,unknown:false};chatDrafts.set(key,d);d.error='';if(!d.unknown)d.requestId=null;
+    for(const file of files){if(d.files.length>=attachmentLimit()){d.error=`حداکثر ${n(attachmentLimit())} پیوست مجاز است.`;break;}if(!file.size){d.error='فایل خالی قابل ارسال نیست.';continue;}if(file.size>(Number(state.conversationCapabilities.maxAttachmentBytes)||8388608)){d.error='اندازهٔ هر پیوست باید حداکثر ۸ MiB باشد.';continue;}
+      const kind=file.type.startsWith('image/')?'image':file.type.startsWith('audio/')?'audio':'file';d.files.push({id:crypto.randomUUID(),file,kind,preview:kind==='file'?'':URL.createObjectURL(file),uploaded:null});}
+    if(pref.view==='conversations')render();
+  }
+  async function uploadDraftFile(entry) {
+    if(entry.uploaded)return entry.uploaded;
+    const response=await fetch('/api/attachments?name='+encodeURIComponent(entry.file.name)+'&mime='+encodeURIComponent(entry.file.type||'application/octet-stream'),{method:'POST',credentials:'same-origin',headers:{'Content-Type':entry.file.type||'application/octet-stream'},body:entry.file,signal:AbortSignal.timeout(30000)});
+    let result;try{result=await response.json();}catch{throw new Error('پاسخ آپلود معتبر نیست.');}
+    if(!response.ok||result.ok!==true)throw new Error(result.error||'آپلود پیوست ناموفق بود.');
+    if(!result.data?.id||!attachmentUrl(result.data))throw new Error('شناسه یا مسیر معتبر پیوست برنگشت.');entry.uploaded=result.data;return entry.uploaded;
+  }
+  async function saveConversation() {
+    if(!current())throw new Error('برای ثبت گفتگو، نشست و وضعیت تازه لازم است.');
+    const c=chatConversation();if(conversationBusy(c))throw new Error('تا پایان نوبت، تنظیمات قابل تغییر نیست.');
+    const args={...chatSelection};if(!arr(state.conversationCapabilities.brainProviders).includes(account(args.profileId)?.provider))throw new Error('سرویس انتخاب‌شده برای گفتگو پشتیبانی نمی‌شود.');
+    const data=await requestAction(c?'conversation_update':'conversation_create',c?{conversationId:c.id,...args}:args);
+    if(!data?.id)throw new Error('گفتگوی معتبر از سرور برنگشت.');
+    const oldKey=chatKey(),oldDraft=chatDraft();pref.conversationId=data.id;savePref();if(oldKey==='__new__'){chatDrafts.set(data.id,oldDraft);chatDrafts.delete('__new__');}
+    conversationDetails.set(data.id,{data,at:Date.now()});chatError='';await refreshState(true);return data;
+  }
+  async function sendChat() {
+    if(!canSendChat())return;let draft=chatDraft();chatSending=true;draft.error='';render();
+    try{
+      let c=chatConversation();if(!c){c=await saveConversation();draft=chatDraft();}
+      const attachments=[];for(const f of draft.files)attachments.push(await uploadDraftFile(f));
+      const requestId=draft.requestId||crypto.randomUUID();draft.requestId=requestId;
+      const data=await requestAction('conversation_send',{conversationId:c.id,text:draft.text.trim(),attachmentIds:attachments.map(a=>a.id),requestId});
+      if(data?.requestId!==requestId||data?.conversationId!==c.id)throw new Error('رسید ارسال با شناسهٔ درخواست تطبیق ندارد؛ دریافت باید بررسی شود.');
+      clearDraft(draft);draft.error='';await readConversation(c.id,true);await refreshState(true);
+    }catch(e){draft.error=e.message;if(draft.requestId&&(/پاسخ قطعی|رسید ارسال|Timeout|Network|Failed to fetch/.test(e.message)||e.name==='TimeoutError'||e.name==='AbortError')){draft.unknown=true;draft.error+=' وضعیت دریافت نامشخص است؛ تاریخچه را تازه بخوانید. ارسال دوباره خودکار انجام نمی‌شود.';}}
+    finally{chatSending=false;render();}
+  }
+  function stopTracks(stream) {stream?.getTracks().forEach(track=>track.stop());}
+  function pcmWav(buffer) {
+    const rate=24000,frames=Math.min(Math.round(buffer.duration*rate),rate*120),channels=buffer.numberOfChannels;if(!frames||!channels)throw new Error('صدای قابل پردازش ثبت نشد.');
+    const audio=Array.from({length:channels},(_,i)=>buffer.getChannelData(i)),out=new ArrayBuffer(44+frames*2),v=new DataView(out);let peak=0,sum=0;
+    const word=(at,s)=>{for(let i=0;i<s.length;i++)v.setUint8(at+i,s.charCodeAt(i));};word(0,'RIFF');v.setUint32(4,36+frames*2,true);word(8,'WAVE');word(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);word(36,'data');v.setUint32(40,frames*2,true);
+    for(let i=0;i<frames;i++){const pos=i*buffer.sampleRate/rate,lo=Math.min(Math.floor(pos),buffer.length-1),hi=Math.min(lo+1,buffer.length-1),mix=pos-Math.floor(pos);let sample=0;for(const channel of audio)sample+=(channel[lo]*(1-mix)+channel[hi]*mix)/channels;sample=Math.max(-1,Math.min(1,sample));peak=Math.max(peak,Math.abs(sample));sum+=sample*sample;v.setInt16(44+i*2,Math.round(sample*(sample<0?32768:32767)),true);}
+    if(peak<.008&&Math.sqrt(sum/frames)<.0015)throw new Error('ضبط تقریباً ساکت است؛ ورودی میکروفون را بررسی کنید و دوباره ضبط کنید.');
+    return new Blob([out],{type:'audio/wav'});
+  }
+  async function startRecording() {
+    if(recording||chatSending)return;if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)throw new Error('ضبط صدا در این محیط پشتیبانی نمی‌شود.');
+    const session={key:chatKey(),startedAt:Date.now(),requesting:true,processing:false,cancelled:false,chunks:[],stream:null,recorder:null,timer:null,tick:null};recording=session;render();
+    try{
+      session.stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
+      if(session.cancelled||recording!==session){stopTracks(session.stream);return;}
+      const mime=['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg;codecs=opus'].find(type=>window.MediaRecorder.isTypeSupported(type));
+      const recorder=new window.MediaRecorder(session.stream,mime?{mimeType:mime}:undefined);session.recorder=recorder;session.requesting=false;session.startedAt=Date.now();
+      recorder.addEventListener('dataavailable',e=>{if(e.data.size)session.chunks.push(e.data);});
+      recorder.addEventListener('error',e=>{session.error=e.error?.message||'ضبط صدا ناموفق بود.';stopRecording(true);});
+      recorder.addEventListener('stop',async()=>{
+        stopTracks(session.stream);clearTimeout(session.timer);clearInterval(session.tick);let context;
+        try{if(session.cancelled){if(session.error)throw new Error(session.error);return;}session.processing=true;if(recording===session)render();const Audio=window.AudioContext||window.webkitAudioContext;context=new Audio();const encoded=new Blob(session.chunks,{type:recorder.mimeType});if(!encoded.size)throw new Error('ضبط خالی است.');const decoded=await context.decodeAudioData(await encoded.arrayBuffer());const wav=pcmWav(decoded);addFiles([new File([wav],`voice-${Date.now()}.wav`,{type:'audio/wav'})],session.key);}
+        catch(e){const d=chatDrafts.get(session.key);if(d)d.error=e.message;}
+        finally{stopTracks(session.stream);if(context)await context.close().catch(()=>{});if(recording===session)recording=null;if(pref.view==='conversations')render();}
+      });
+      recorder.start(250);session.timer=setTimeout(()=>stopRecording(false),120000);session.tick=setInterval(()=>{const el=root.querySelector('.recording-time');if(el)el.textContent='در حال ضبط · '+n(Math.min(120,Math.floor((Date.now()-session.startedAt)/1000)))+' ثانیه';},1000);render();
+    }catch(e){stopTracks(session.stream);if(recording===session)recording=null;const d=chatDrafts.get(session.key);if(d)d.error=e.name==='NotAllowedError'?'دسترسی میکروفون داده نشد. اجازهٔ ویندوز یا مرورگر را بررسی کنید.':e.message;render();}
+  }
+  function stopRecording(discard) {
+    const session=recording;if(!session)return;session.cancelled=!!discard;clearTimeout(session.timer);clearInterval(session.tick);stopTracks(session.stream);
+    if(session.recorder&&session.recorder.state!=='inactive'){session.recorder.stop();session.processing=!discard;}
+    else if(session.requesting||discard){recording=null;}
+    if(pref.view==='conversations')render();
+  }
+  async function handleChatAction(action,el) {
+    if(action==='chat-new'){stopRecording(false);pref.conversationId=null;chatSelection={profileId:state.accounts.find(a=>a.provider==='codex')?.id||'',model:DEFAULT_MODEL,projectId:null,autoRun:false};chatError='';savePref();render();await loadModels(chatSelection.profileId);return;}
+    if(action==='chat-refresh'){await refreshState(true);if(pref.conversationId)await readConversation(pref.conversationId,true);else await loadModels(chatSelection.profileId,true);return;}
+    if(action==='chat-models'){await loadModels(chatSelection.profileId,true);return;}
+    if(action==='chat-save'){await saveConversation();toast('تنظیمات گفتگو روی سرور ثبت شد؛ پیامی ارسال نشد.');render();return;}
+    if(action==='chat-send'){await sendChat();return;}
+    if(action==='chat-attach'){root.querySelector('#chat-files')?.click();return;}
+    if(action==='chat-remove-file'){const d=chatDraft(),i=d.files.findIndex(f=>f.id===el.dataset.fileId);if(i>=0){if(d.files[i].preview)URL.revokeObjectURL(d.files[i].preview);d.files.splice(i,1);d.requestId=null;}render();return;}
+    if(action==='chat-record'){await startRecording();return;}
+    if(action==='chat-record-stop'){stopRecording(false);return;}
+    if(action==='chat-record-cancel'){stopRecording(true);return;}
+    if(action==='chat-stop'){
+      const c=chatConversation();if(!c)return;const data=await requestAction('conversation_stop',{conversationId:c.id});
+      await readConversation(c.id,true);chatError=data?.error||data?.message||((data?.stopped===true||data?.interrupted===true)?'وقفهٔ واقعی تأیید شد.':'پاسخ توقف دریافت شد؛ وضعیت واقعی نوبت را بررسی کنید.');render();
+    }
+  }
   function showModal(title, body, footer = '', metadata = {}) {
     modal.dataset.taskId = metadata.taskId || ''; modal.dataset.digest = metadata.digest || '';
     modal.innerHTML = `<div class="modal-head"><h2 id="modal-title">${esc(title)}</h2><button type="button" data-act="close" aria-label="بستن">${ico('close')}</button></div><div class="modal-body">${body}</div>${footer ? `<div class="modal-footer">${footer}</div>` : ''}`;
@@ -281,7 +467,7 @@
   }
   async function refreshState(force = false) {
     if (readBusy || (!force && document.hidden)) return;
-    readBusy = true;
+    const wasFresh=current(),oldChatControls=JSON.stringify([state.accounts,state.projects,state.conversationCapabilities]);readBusy = true;
     try {
       const response = await fetch('/api/state',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(8000)});
       if ([401,403].includes(response.status)) throw new Error('نشست خصوصی معتبر نیست؛ برنامه را از مسیر اصلی ویندوز دوباره باز کنید.');
@@ -289,9 +475,10 @@
       if (!response.ok || data.ok !== true) throw new Error(data.error || 'خواندن وضعیت ناموفق بود.');
       if (!['accounts','roles','projects','tasks','events'].every(k => Array.isArray(data[k]))) throw new Error('ساختار وضعیت با قرارداد برنامه تطبیق ندارد.');
       const signature = JSON.stringify({...data,readAt:null}); const changed = signature !== stateSignature || !connected || loading;
-      state = {...data,errors:arr(data.errors),capabilities:data.capabilities || {}};
+      state = {...data,conversations:arr(data.conversations),conversationCapabilities:data.conversationCapabilities || {},errors:arr(data.errors),capabilities:data.capabilities || {}};
       connected=true; loading=false; lastReceivedAt=Date.now(); connectionError=''; stateSignature=signature;
-      if (changed || force) render(); else { const timeEl=root.querySelector('.live-badge small'); if(timeEl)timeEl.textContent=date(state.readAt); }
+      if (changed || force) {if(pref.view==='conversations'&&chatPrimed&&wasFresh&&root.querySelector('.chat-shell')&&!force&&oldChatControls===JSON.stringify([state.accounts,state.projects,state.conversationCapabilities]))updateChatView();else render();} else { const timeEl=root.querySelector('.live-badge small'); if(timeEl)timeEl.textContent=date(state.readAt); }
+      if(pref.view==='conversations'){if(!chatPrimed)openChat().catch(e=>{chatError=e.message;render();});else if(pref.conversationId)readConversation(pref.conversationId).catch(e=>{chatError=e.message;updateChatView();});}
     } catch (e) { connected=false; loading=false; connectionError=e.message || 'اتصال به API برقرار نشد.'; render(); }
     finally { readBusy=false; const refreshButton=root.querySelector('.live-badge');if(refreshButton)refreshButton.disabled=false; }
   }
@@ -314,6 +501,7 @@
     clearTimeout(request.timer); nativeRequests.delete(result.reqId); request.resolve(result);
   });
   async function handleAction(action,el) {
+    if(action.startsWith('chat-')){try{await handleChatAction(action,el);}catch(e){chatError=e.message;render();}return;}
     const p=project(el.dataset.projectId),t=task(el.dataset.taskId);
     if(action==='close'){closeModal();return;}
     if(action==='menu'){menuOpen=!menuOpen;render();return;}
@@ -375,6 +563,7 @@
   document.addEventListener('click',event=>{
     const el=event.target.closest('button');if(!el||el.disabled)return;
     if(el.dataset.view){setView(el.dataset.view);return;}
+    if(el.dataset.conversation){selectConversation(el.dataset.conversation).catch(e=>{chatError=e.message;render();});return;}
     if(el.dataset.project){openProject(el.dataset.project);return;}
     if(el.dataset.tab){pref.tab=el.dataset.tab;savePref();render();return;}
     if(el.dataset.filter){taskFilter=el.dataset.filter;render();return;}
@@ -382,11 +571,21 @@
     if(el.dataset.act)handleAction(el.dataset.act,el).catch(e=>{actionError=e.message;render();});
   });
   document.addEventListener('input',event=>{
+    if(event.target.id==='chat-text'){const d=chatDraft();if(d.text!==event.target.value&&!d.unknown)d.requestId=null;d.text=event.target.value;updateChatView();return;}
     if(event.target.id!=='task-search')return;search=event.target.value;const caret=event.target.selectionStart;render();const input=document.getElementById('task-search');input?.focus();try{input?.setSelectionRange(caret,caret);}catch{}
+  });
+  document.addEventListener('change',event=>{
+    const id=event.target.id;
+    if(id==='chat-files'){addFiles([...event.target.files]);return;}
+    if(id==='chat-account'){chatSelection.profileId=event.target.value;chatSelection.model=DEFAULT_MODEL;render();loadModels(chatSelection.profileId).catch(e=>{chatError=e.message;render();});return;}
+    if(id==='chat-model'){chatSelection.model=event.target.value;render();return;}
+    if(id==='chat-project'){chatSelection.projectId=event.target.value||null;if(!chatSelection.projectId)chatSelection.autoRun=false;render();return;}
+    if(id==='chat-auto-run'){chatSelection.autoRun=event.target.checked;render();}
   });
   document.addEventListener('submit',event=>{if(modal.contains(event.target))event.preventDefault();});
   modal.addEventListener('cancel',()=>{modal.dataset.taskId='';modal.dataset.digest='';});
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshState(true);});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshState(true);else stopRecording(false);});
+  window.addEventListener('pagehide',()=>{stopRecording(true);for(const draft of chatDrafts.values())draft.files.forEach(f=>{if(f.preview)URL.revokeObjectURL(f.preview);});});
   render(); refreshState(); setInterval(()=>refreshState(),3000);
   window.TENX_AGENTS = Object.freeze({getState:()=>structuredClone(state),getPresentation:()=>structuredClone(pref),refresh:()=>refreshState(true)});
 })();
