@@ -4,14 +4,22 @@ import { randomUUID,createHash } from 'node:crypto';
 import { CodexConnection } from './codex-client.mjs';
 import { ActionError,validatePlan } from './orchestrator.mjs';
 
-export const DEFAULT_BRAIN_MODEL='gpt-6.1-sol';
+export const DEFAULT_BRAIN_MODEL='gpt-5.6-sol';
 const stamp=()=>new Date().toISOString();
 const uuid=value=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const active=new Set(['running','unknown_delivery']);
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function requireValue(value,message,status=400){if(!value)throw new ActionError(message,status);}
 function string(value,label,max){requireValue(typeof value==='string'&&value.trim()&&value.length<=max,`${label} is required (maximum ${max} characters)`);return value.trim();}
-function atomic(file,value){const tmp=file+'.'+randomUUID()+'.tmp';fs.writeFileSync(tmp,JSON.stringify(value,null,2)+'\n',{flag:'wx',mode:0o600});fs.renameSync(tmp,file);}
+const renameRetryDelays=[5,10,20,40,80];
+const renameWaitArray=new Int32Array(new SharedArrayBuffer(4));
+export function atomicConversationState(file,value,{renameSync=fs.renameSync,wait=ms=>Atomics.wait(renameWaitArray,0,0,ms)}={}){
+  const tmp=file+'.'+randomUUID()+'.tmp';
+  try {
+    const fd=fs.openSync(tmp,'wx',0o600);try{fs.writeFileSync(fd,JSON.stringify(value,null,2)+'\n');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    for(let attempt=0;;attempt++)try{renameSync(tmp,file);break;}catch(error){if(!['EPERM','EACCES','EBUSY'].includes(error.code)||attempt>=renameRetryDelays.length)throw error;wait(renameRetryDelays[attempt]);}
+  }finally{try{fs.unlinkSync(tmp);}catch{}}
+}
 function plain(value,fields,label){requireValue(value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(k=>fields.includes(k)),`Invalid ${label}`);}
 function partialReply(raw){const match=raw.match(/"reply"\s*:\s*"((?:\\.|[^"\\])*)/);if(!match)return '';try{return JSON.parse('"'+match[1]+'"');}catch{return '';}}
 function lastAnswer(items){const answers=(items||[]).filter(i=>i.type==='agentMessage'&&typeof i.text==='string');return (answers.findLast(i=>i.phase==='final_answer')||answers.at(-1))?.text||'';}
@@ -34,16 +42,30 @@ export function validateBrainDocument(document,accounts) {
 
 /** Persistent private conversations; only the coordinator's media paths are accepted. */
 export class ConversationManager {
-  constructor({orchestrator,engine=orchestrator?.engine,dataRoot=orchestrator?.dataRoot,media,voice,voiceAvailable=false,connectionFactory=options=>new CodexConnection(options)}={}) {
+  constructor({orchestrator,engine=orchestrator?.engine,dataRoot=orchestrator?.dataRoot,media,voice,voiceAvailable=false,connectionFactory=options=>new CodexConnection(options),atomicOptions,streamSaveDelay=100}={}) {
     requireValue(orchestrator&&engine&&path.isAbsolute(dataRoot||''),'Conversation manager needs the existing private orchestrator');
     this.orchestrator=orchestrator;this.engine=engine;this.dataRoot=dataRoot;this.media=media;this.voice=voice;this.voiceAvailable=voiceAvailable;this.connectionFactory=connectionFactory;
     this.file=path.join(dataRoot,'conversations.json');this.state=fs.existsSync(this.file)?JSON.parse(fs.readFileSync(this.file,'utf8')):{version:1,conversations:[],requests:[]};
-    this.connections=new Map();this.live=new Map();this.refreshTimes=new Map();this.pending=new Set();this.tail=Promise.resolve();this.closed=false;
+    this.connections=new Map();this.live=new Map();this.refreshTimes=new Map();this.pending=new Set();this.tail=Promise.resolve();this.closed=false;this.atomicOptions=atomicOptions;this.streamSaveDelay=streamSaveDelay;this.streamTimer=null;this.streamDirty=new Set();
     for(const request of this.state.requests)request.finishing=false;
     for(const c of this.state.conversations)if(active.has(c.status)){c.status='unknown_delivery';c.error='Runtime restarted; inspect the exact recorded turn. No automatic resend.';for(const m of c.messages)if(m.status==='running'){m.status='unknown_delivery';m.error=c.error;}const request=this.current(c);if(request){request.status='unknown_delivery';request.error=c.error;}}
     this.save();
   }
-  save(){atomic(this.file,this.state);}
+  save(){
+    try{atomicConversationState(this.file,this.state,this.atomicOptions);clearTimeout(this.streamTimer);this.streamTimer=null;this.streamDirty.clear();}
+    catch(error){const failure=new ActionError(`Conversation persistence unavailable (${error.code||'IO_ERROR'}); native receipt must be inspected without resend`,503);failure.persistence=true;throw failure;}
+  }
+  persistenceFailure(c,request,error){
+    const status=request.dispatchStarted?'unknown_delivery':'error';request.status=c.status=status;request.error=c.error=error.message;request.updatedAt=c.updatedAt=stamp();
+    for(const message of [this.userMessage(c,request),this.message(c,request)])if(message){message.status=status;message.error=error.message;}
+    this.streamDirty.delete(c.id);if(!this.streamDirty.size){clearTimeout(this.streamTimer);this.streamTimer=null;}
+    this.detach(c);
+  }
+  saveSafely(c,request){try{this.save();return true;}catch(error){this.persistenceFailure(c,request,error);return false;}}
+  saveStreaming(c,request){
+    this.streamDirty.add(c.id);if(this.streamTimer)return;
+    this.streamTimer=setTimeout(()=>{this.streamTimer=null;const dirty=[...this.streamDirty];this.streamDirty.clear();try{this.save();}catch(error){for(const id of dirty){const conversation=this.conversation(id),record=this.current(conversation);if(record)this.persistenceFailure(conversation,record,error);}}},this.streamSaveDelay);this.streamTimer.unref?.();
+  }
   capabilities(){return {brainProviders:['codex'],audio:this.voiceAvailable===true,maxAttachmentBytes:8388608,maxAttachments:8};}
   summaries(){return this.state.conversations.map(c=>({id:c.id,title:c.title,profileId:c.profileId,model:c.model,projectId:c.projectId,autoRun:c.autoRun,status:c.status,error:c.error,modelAvailable:c.modelAvailable,updatedAt:c.updatedAt,lastMessage:c.messages.at(-1)?.text?.slice(0,300)||''}));}
   list(){return this.summaries();}
@@ -91,7 +113,7 @@ export class ConversationManager {
     requireValue(this.state.requests.length<10000,'Conversation request archive is full',409);
     const request={requestId:input.requestId,conversationId:c.id,signature,profileId:c.profileId,model:c.model,projectId:c.projectId,autoRun:c.autoRun,status:'running',threadId:c.threadId,turnId:null,dispatchStarted:false,createdAt:stamp(),updatedAt:stamp(),raw:'',finalRaw:'',error:null,userMessageId:randomUUID(),assistantMessageId:randomUUID()};
     c.messages.push({id:request.userMessageId,role:'user',text:input.text,status:'running',error:null,createdAt:request.createdAt,requestId:request.requestId,attachments},{id:request.assistantMessageId,role:'assistant',text:'',status:'running',error:null,createdAt:request.createdAt,requestId:request.requestId,attachments:[]});
-    c.status='running';c.error=null;c.updatedAt=stamp();this.state.requests.push(request);this.save();this.track(this.dispatch(c,request,selected.entry));return {conversationId:c.id,requestId:request.requestId,status:'running'};
+    c.status='running';c.error=null;c.updatedAt=stamp();this.state.requests.push(request);try{this.save();}catch(error){this.persistenceFailure(c,request,error);throw error;}this.track(this.dispatch(c,request,selected.entry));return {conversationId:c.id,requestId:request.requestId,status:'running'};
   }
   message(c,request){return c.messages.find(m=>m.id===request.assistantMessageId);}
   userMessage(c,request){return c.messages.find(m=>m.id===request.userMessageId);}
@@ -127,21 +149,24 @@ export class ConversationManager {
       const started=await connection.rpc('turn/start',{threadId:c.threadId,input,model:request.model,permissions:':read-only',approvalPolicy:'never',outputSchema:brainOutputSchema(this.orchestrator.accounts().filter(a=>a.loggedIn).map(a=>a.id))},30000);
       requireValue(started?.turn?.id,'Codex turn receipt is missing',503);if(!request.turnId)request.turnId=started.turn.id;else requireValue(request.turnId===started.turn.id,'Codex native turn receipt mismatch',409);this.save();
       // Only notifications or thread/read establish completion. Never synthesize a reply.
-    }catch(error){if(request.dispatchStarted&&error.uncertain)this.uncertain(c,request,error.message);else this.failure(c,request,error.message);}
+    }catch(error){if(error.persistence)this.persistenceFailure(c,request,error);else if(request.dispatchStarted&&error.uncertain)this.uncertain(c,request,error.message);else this.failure(c,request,error.message);}
   }
   notification(c,request,notification) {
+    try{this.applyNotification(c,request,notification);}catch(error){this.persistenceFailure(c,request,error);}
+  }
+  applyNotification(c,request,notification) {
     if(this.closed||!active.has(request.status))return;const p=notification.params||{};
     if(notification.method==='10x/approvalDenied'){c.error='Brain requested a server-initiated action; authorization was denied';this.save();return;}
     if(p.threadId!==request.threadId)return;
     const turnId=p.turnId||p.turn?.id;if(request.turnId&&turnId&&request.turnId!==turnId)return;if(!request.turnId&&turnId){request.turnId=turnId;this.save();}
-    if(notification.method==='item/agentMessage/delta'&&typeof p.delta==='string'){const live=this.live.get(c.id);if(!live)return;const raw=(live.items.get(p.itemId)||'')+p.delta;if(raw.length>131072){this.failure(c,request,'Brain output exceeded the bounded document limit');return;}live.items.set(p.itemId,raw);request.raw=raw;this.message(c,request).text=partialReply(raw);request.updatedAt=c.updatedAt=stamp();this.save();}
+    if(notification.method==='item/agentMessage/delta'&&typeof p.delta==='string'){const live=this.live.get(c.id);if(!live)return;const raw=(live.items.get(p.itemId)||'')+p.delta;if(raw.length>131072){this.failure(c,request,'Brain output exceeded the bounded document limit');return;}live.items.set(p.itemId,raw);request.raw=raw;this.message(c,request).text=partialReply(raw);request.updatedAt=c.updatedAt=stamp();this.saveStreaming(c,request);}
     else if(notification.method==='item/completed'&&p.item?.type==='agentMessage'){request.finalRaw=String(p.item.text||'').slice(0,131073);request.updatedAt=c.updatedAt=stamp();this.save();}
     else if(notification.method==='error'){request.error=String(p.error?.message||'Codex turn error').slice(0,2000);c.error=request.error;this.save();if(!p.willRetry)this.failure(c,request,request.error);}
     else if(notification.method==='turn/completed')this.track(this.finish(c,request,p.turn));
   }
   detach(c){const live=this.live.get(c.id);if(live){live.connection.off('notification',live.listener);this.live.delete(c.id);}}
-  uncertain(c,request,error){if(!active.has(request.status))return;request.status='unknown_delivery';request.error=String(error).slice(0,2000);c.status='unknown_delivery';c.error=request.error;for(const m of [this.userMessage(c,request),this.message(c,request)]){m.status='unknown_delivery';m.error=request.error;}request.updatedAt=c.updatedAt=stamp();this.detach(c);this.save();}
-  failure(c,request,error){if(!active.has(request.status))return;request.status='error';request.error=String(error).slice(0,2000);c.status='error';c.error=request.error;for(const m of [this.userMessage(c,request),this.message(c,request)]){m.status='error';m.error=request.error;}request.updatedAt=c.updatedAt=stamp();this.detach(c);this.save();}
+  uncertain(c,request,error){if(!active.has(request.status))return;request.status='unknown_delivery';request.error=String(error).slice(0,2000);c.status='unknown_delivery';c.error=request.error;for(const m of [this.userMessage(c,request),this.message(c,request)]){m.status='unknown_delivery';m.error=request.error;}request.updatedAt=c.updatedAt=stamp();this.detach(c);this.saveSafely(c,request);}
+  failure(c,request,error){if(!active.has(request.status))return;request.status='error';request.error=String(error).slice(0,2000);c.status='error';c.error=request.error;for(const m of [this.userMessage(c,request),this.message(c,request)]){m.status='error';m.error=request.error;}request.updatedAt=c.updatedAt=stamp();this.detach(c);this.saveSafely(c,request);}
   async finish(c,request,turn) {
     if(!active.has(request.status)||request.finishing)return;request.finishing=true;
     try {
@@ -156,7 +181,7 @@ export class ConversationManager {
         try{message.delegation=await this.orchestrator.delegateFromConversation({projectId:request.projectId,document:document.delegation,sourceConversationId:c.id,sourceMessageId:message.id});}catch(error){message.delegation={projectId:request.projectId,planVersion:null,taskIds:[],status:'error',error:error.message};c.error='Delegation was blocked: '+error.message;}
       }}
       request.status='completed';request.updatedAt=c.updatedAt=stamp();c.status='idle';if(message.delegation?.status!=='error')c.error=null;this.detach(c);this.save();
-    }catch(error){this.failure(c,request,'Invalid brain result: '+error.message);}finally{request.finishing=false;this.save();}
+    }catch(error){if(error.persistence)this.persistenceFailure(c,request,error);else this.failure(c,request,'Invalid brain result: '+error.message);}finally{request.finishing=false;this.saveSafely(c,request);}
   }
   async get(id,{refresh=true}={}) {
     const c=this.conversation(id);if(refresh&&active.has(c.status))await this.refresh(id);return c;
@@ -164,11 +189,11 @@ export class ConversationManager {
   async refresh(id) {
     const c=this.conversation(id),request=this.current(c);if(!request||!request.threadId||Date.now()-(this.refreshTimes.get(id)||0)<1000)return c;
     this.refreshTimes.set(id,Date.now());
-    try{const connection=await this.connection(request.profileId);const response=await connection.rpc('thread/read',{threadId:request.threadId,includeTurns:true},15000);const turns=response?.thread?.turns||[];let matches=request.turnId?turns.filter(t=>t.id===request.turnId):turns.filter(t=>(t.items||[]).some(i=>i.type==='userMessage'&&(i.content||[]).some(part=>part.type==='text'&&part.text?.includes(`[10X-CONVERSATION-REQUEST:${request.requestId}]`))));if(matches.length!==1){this.uncertain(c,request,'Exact native turn could not be identified; no automatic resend');return c;}const turn=matches[0];request.turnId=turn.id;if(turn.status==='inProgress'){request.status=c.status='running';const actual=lastAnswer(turn.items);if(actual){request.raw=actual;this.message(c,request).text=partialReply(actual);}this.save();}else await this.finish(c,request,turn);}catch(error){this.uncertain(c,request,error.message);}return c;
+    try{const connection=await this.connection(request.profileId);const response=await connection.rpc('thread/read',{threadId:request.threadId,includeTurns:true},15000);const turns=response?.thread?.turns||[];let matches=request.turnId?turns.filter(t=>t.id===request.turnId):turns.filter(t=>(t.items||[]).some(i=>i.type==='userMessage'&&(i.content||[]).some(part=>part.type==='text'&&part.text?.includes(`[10X-CONVERSATION-REQUEST:${request.requestId}]`))));if(matches.length!==1){this.uncertain(c,request,'Exact native turn could not be identified; no automatic resend');return c;}const turn=matches[0];request.turnId=turn.id;if(turn.status==='inProgress'){request.status=c.status='running';const actual=lastAnswer(turn.items);if(actual){request.raw=actual;this.message(c,request).text=partialReply(actual);}this.save();}else await this.finish(c,request,turn);}catch(error){if(error.persistence)this.persistenceFailure(c,request,error);else this.uncertain(c,request,error.message);}return c;
   }
   async stop(id) {
     const c=this.conversation(id),request=this.current(c);requireValue(request,'Conversation has no active turn',409);if(!request.threadId||!request.turnId)return {supported:false,acknowledged:false,stopped:false,error:'Native turn receipt is unavailable; stop cannot be confirmed'};
     request.stopRequested=true;this.save();try{const connection=await this.connection(request.profileId);await connection.rpc('turn/interrupt',{threadId:request.threadId,turnId:request.turnId},10000);this.refreshTimes.delete(id);await this.refresh(id);return {supported:true,acknowledged:true,stopped:request.status==='interrupted',status:request.status,error:request.status==='interrupted'?null:'Interrupt acknowledged; waiting for native interrupted completion'};}catch(error){this.uncertain(c,request,error.message);return {supported:true,acknowledged:false,stopped:false,error:error.message};}
   }
-  async close(){if(this.closed)return;for(const c of this.state.conversations.filter(c=>active.has(c.status)))await this.stop(c.id).catch(()=>{});this.closed=true;for(const c of this.state.conversations){const request=this.current(c);if(request)this.uncertain(c,request,'Conversation runtime closed; exact receipt retained without resend');}await Promise.allSettled([...this.connections.values()].map(connection=>connection.close()));this.connections.clear();this.save();}
+  async close(){if(this.closed)return;for(const c of this.state.conversations.filter(c=>active.has(c.status)))await this.stop(c.id).catch(()=>{});this.closed=true;clearTimeout(this.streamTimer);this.streamTimer=null;for(const c of this.state.conversations){const request=this.current(c);if(request)this.uncertain(c,request,'Conversation runtime closed; exact receipt retained without resend');}await Promise.allSettled([...this.connections.values()].map(connection=>connection.close()));this.connections.clear();this.save();}
 }
