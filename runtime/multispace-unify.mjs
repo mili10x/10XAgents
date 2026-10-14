@@ -42,6 +42,7 @@ function ensureDb(dbPath = STATE_DB_PATH) {
     );
   `);
   if (!db.prepare('PRAGMA table_info(unify_tasks)').all().some(c=>c.name==='final_response_text')) db.exec('ALTER TABLE unify_tasks ADD COLUMN final_response_text TEXT');
+  for(const [name,type] of [['request_observed','INTEGER NOT NULL DEFAULT 0'],['native_turn_id','TEXT'],['native_marker_step','INTEGER']])if(!db.prepare('PRAGMA table_info(unify_tasks)').all().some(c=>c.name===name))db.exec(`ALTER TABLE unify_tasks ADD COLUMN ${name} ${type}`);
   return db;
 }
 
@@ -566,13 +567,16 @@ export class MultiSpaceUnifyEngine {
       const assistantTexts = [];
       let errorMsg = null;
 
-      for (const step of steps) {
+      let markerStep=null,markerCount=0,laterUserTurn=false;
+      for (const [stepIndex,step] of steps.entries()) {
         if (step.userInput) {
           const txt = (step.userInput.items || []).map(i => i.text || '').join('\n');
+          if(markerStep!==null)laterUserTurn=true;
+          inOurRequest=false;
           if (txt.includes(`[ANTIGRAVITY-CHATS:${taskId}]`)) {
             inOurRequest = true;
-          } else if (txt.startsWith('[ANTIGRAVITY-CHATS:')) {
-            inOurRequest = false;
+            markerStep=stepIndex;
+            markerCount++;
           }
         } else if (inOurRequest && step.plannerResponse) {
           const resp = step.plannerResponse.response || step.plannerResponse.responseText;
@@ -583,6 +587,7 @@ export class MultiSpaceUnifyEngine {
       }
 
       const isIdle = !!summary && /IDLE/.test(summary.status || '');
+      if(markerStep!==null)this.db.prepare('UPDATE unify_tasks SET request_observed=?,native_marker_step=? WHERE task_id=?').run(markerCount===1?1:0,markerStep,taskId);
       const combined = assistantTexts.join('\n\n').trim();
       let newStatus = summary ? 'running' : 'unknown_delivery';
       if (!summary) errorMsg = 'Antigravity trajectory summary unavailable; completion is unproven';
@@ -591,6 +596,7 @@ export class MultiSpaceUnifyEngine {
       } else if (combined && isIdle) {
         newStatus = 'response_ready';
       }
+      if(laterUserTurn||markerCount>1){newStatus='unknown_delivery';errorMsg='Additional native user turn prevents terminal completion proof for this exact request; no resend';}
 
       const previous=this.db.prepare('SELECT status,response_text,error_text FROM unify_tasks WHERE task_id=?').get(taskId);
       if(previous.status!==newStatus||(previous.response_text||null)!==(combined||null)||(previous.error_text||null)!==(errorMsg||null))this.db.prepare('UPDATE unify_tasks SET status=?,response_text=?,error_text=?,updated_at=? WHERE task_id=?').run(newStatus,combined||null,errorMsg||null,new Date().toISOString(),taskId);
@@ -611,20 +617,22 @@ export class MultiSpaceUnifyEngine {
     if(candidates.length!==1)return;
     const file=candidates[0],size=fs.statSync(file).size,length=Math.min(size,8*1024*1024),buffer=Buffer.alloc(length),fd=fs.openSync(file,'r');
     try{fs.readSync(fd,buffer,0,length,size-length);}finally{fs.closeSync(fd);}
-    let turnId=null,completion=null,completionAt=null,currentRoot=null;const matchingTurns=new Set();
+    let turnId=null,completion=null,completionAt=null,currentRoot=null,currentTurnId=null;const matchingTurns=new Set();
     for(const line of buffer.toString('utf8').split('\n')){
       let entry;try{entry=JSON.parse(line);}catch{continue;}
       if(Date.parse(entry.timestamp)<created)continue;
       const p=entry.payload;
-      if(entry.type==='turn_context')currentRoot=p.cwd;
+      if(entry.type==='turn_context'){currentRoot=p.cwd;currentTurnId=p.turn_id||null;}
       if(entry.type==='response_item'&&p.role==='user'){
         const text=(p.content||[]).map(item=>item.text||'').join('\n');
-        const matches=text.includes(`[10X-WORKTREE-REQUEST:${row.task_id}]`) || (!text.includes('[10X-WORKTREE-REQUEST:')&&Date.parse(entry.timestamp)<=created+60000&&text.endsWith(`USER TASK:\n${row.prompt}`));
-        if(matches&&currentRoot&&path.resolve(currentRoot).toLowerCase()===path.resolve(row.project_path).toLowerCase()){turnId=p.internal_chat_message_metadata_passthrough?.turn_id||null;if(turnId)matchingTurns.add(turnId);}
+        const matches=text.includes(`[10X-WORKTREE-REQUEST:${row.task_id}]`);
+        if(matches&&currentRoot&&path.resolve(currentRoot).toLowerCase()===path.resolve(row.project_path).toLowerCase()){turnId=p.internal_chat_message_metadata_passthrough?.turn_id||currentTurnId;if(turnId)matchingTurns.add(turnId);}
       }
       if(entry.type==='event_msg'&&p.type==='task_complete'&&turnId&&p.turn_id===turnId){completion=p;completionAt=entry.timestamp;}
     }
-    if(!completion||matchingTurns.size!==1)return;
+    if(matchingTurns.size!==1)return;
+    this.db.prepare('UPDATE unify_tasks SET request_observed=1,native_turn_id=? WHERE task_id=?').run([...matchingTurns][0],row.task_id);
+    if(!completion)return;
     this.db.prepare("UPDATE unify_tasks SET status='response_ready',response_text=?,final_response_text=?,error_text=NULL,updated_at=? WHERE task_id=?").run(completion.last_agent_message||'',completion.last_agent_message||'',completionAt||row.updated_at,row.task_id);
   }
 
@@ -632,7 +640,7 @@ export class MultiSpaceUnifyEngine {
     const row = this.db.prepare(`SELECT * FROM unify_tasks WHERE task_id = ?`).get(taskId);
     if (!row) throw new Error(`تسک «${taskId}» یافت نشد.`);
 
-    if(row.app_kind==='codex'&&['running','unknown_delivery'].includes(row.status)){
+    if(row.app_kind==='codex'&&(['running','unknown_delivery'].includes(row.status)||row.status==='response_ready'&&!row.request_observed)){
       this.refreshCodexTask(row);
       return this._formatTaskRow(this.db.prepare('SELECT * FROM unify_tasks WHERE task_id=?').get(taskId));
     }
@@ -660,6 +668,7 @@ export class MultiSpaceUnifyEngine {
       projectPath: row.project_path,
       isolation: JSON.parse(this.db.prepare('SELECT isolation FROM worktree_requests WHERE task_id=?').get(row.task_id)?.isolation||'null'),
       successVerified: false,
+      receipt:{requestId:row.task_id,threadId:row.thread_id,turnId:row.native_turn_id||null,markerStep:row.native_marker_step??null,observed:row.request_observed===1,source:row.app_kind==='codex'?'native-session-request-marker':'native-trajectory-request-marker'},
       title: row.title,
       prompt: row.prompt,
       status: row.status,

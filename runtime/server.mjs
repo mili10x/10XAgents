@@ -9,6 +9,7 @@ import { Orchestrator, defaultDataRoot, ActionError } from './orchestrator.mjs';
 import { ConversationManager } from './conversations.mjs';
 import { MediaStore, MAX_ATTACHMENT_BYTES } from './media.mjs';
 import { transcribeAudio, voiceCapabilities } from './voice.mjs';
+import { AutonomousRunManager } from './autonomous.mjs';
 
 const appRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/index.html',['index.html','text/html; charset=utf-8']],['/legacy',['legacy.html','text/html; charset=utf-8']],['/legacy.html',['legacy.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/main.js',['main.js','text/javascript; charset=utf-8']],['/styles.css',['styles.css','text/css; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']],['/app-icon.png',['app-icon.png','image/png']]]);
@@ -21,12 +22,13 @@ async function jsonBody(req) {
   try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw new ActionError('Invalid JSON body',400);}
 }
 
-export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,orchestrator,conversationManager,mediaStore,uiRoot=path.join(appRoot,'ui')}={}) {
+export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,orchestrator,conversationManager,mediaStore,autonomousManager,uiRoot=path.join(appRoot,'ui')}={}) {
   if(!Number.isInteger(port)||port<0||port>65535)throw new ActionError('Invalid port');
   if(launchFile&&!path.isAbsolute(launchFile))throw new ActionError('Launch file must be absolute');
   const runtime=orchestrator||new Orchestrator({dataRoot});
   const media=mediaStore||new MediaStore({dataRoot,transcribe:transcribeAudio});
   const conversations=conversationManager||new ConversationManager({orchestrator:runtime,media});
+  const autonomous=autonomousManager||(runtime.state?.tasks?new AutonomousRunManager({orchestrator:runtime,conversations}):null);
   const launchKey=randomBytes(32).toString('hex'),session=randomBytes(32).toString('hex');
   let authority,origin,closing=false;
   const server=http.createServer(async(req,res)=>{
@@ -49,6 +51,7 @@ export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,
       }
       if(req.method!=='GET')return send(405,{ok:false,error:'Method not allowed'});
       if(url.pathname==='/api/state')return send(200,{...runtime.snapshot(),conversations:conversations.snapshot(),conversationCapabilities:{brainProviders:['codex'],audio:voiceCapabilities(),maxAttachmentBytes:MAX_ATTACHMENT_BYTES,maxAttachments:8}});
+      if(/^\/api\/outputs\/[0-9a-f-]+\/[0-9a-f-]+$/i.test(url.pathname)){if(!autonomous)throw new ActionError('Output service unavailable',503);const parts=url.pathname.split('/'),output=autonomous.output(parts[3],parts[4]);res.writeHead(200,{'Content-Type':output.item.kind==='run-report'?'application/json':'application/octet-stream','Content-Length':output.item.size,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'",'Content-Disposition':`attachment; filename*=UTF-8''${encodeURIComponent(output.item.filename)}`});return fs.createReadStream(output.path).pipe(res);}
       if(url.pathname==='/api/models')return send(200,{ok:true,data:await conversations.models(url.searchParams.get('profileId'))});
       if(/^\/api\/conversations\/[0-9a-f-]+$/i.test(url.pathname))return send(200,{ok:true,data:await conversations.detail(url.pathname.split('/').at(-1))});
       if(/^\/api\/attachments\/[0-9a-f-]+$/i.test(url.pathname)){
@@ -65,7 +68,7 @@ export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,
   const boundPort=server.address().port;authority=`127.0.0.1:${boundPort}`;origin='http://'+authority;
   const launch={url:origin+'/?key='+launchKey,port:boundPort,pid:process.pid};
   if(launchFile)try{atomic(launchFile,launch);}catch(e){await new Promise(r=>server.close(r));await runtime.close();throw e;}
-  return {server,runtime,conversations,media,launch,origin,async close(){if(closing)return;closing=true;server.closeIdleConnections();const httpClose=new Promise(resolve=>server.close(resolve));await conversations.close();await runtime.close();server.closeAllConnections();await httpClose;if(launchFile)try{const value=JSON.parse(fs.readFileSync(launchFile,'utf8'));if(value.pid===process.pid&&value.url===launch.url)fs.unlinkSync(launchFile);}catch{}}};
+  return {server,runtime,conversations,autonomous,media,launch,origin,async close(){if(closing)return;closing=true;server.closeIdleConnections();const httpClose=new Promise(resolve=>server.close(resolve));await autonomous?.close();await conversations.close();await runtime.close();server.closeAllConnections();await httpClose;if(launchFile)try{const value=JSON.parse(fs.readFileSync(launchFile,'utf8'));if(value.pid===process.pid&&value.url===launch.url)fs.unlinkSync(launchFile);}catch{}}};
 }
 
 async function main() {

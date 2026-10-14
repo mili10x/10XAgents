@@ -16,7 +16,7 @@ const gitEnv = {GIT_AUTHOR_NAME:'10XAgents Private',GIT_AUTHOR_EMAIL:'private@lo
 export class ActionError extends Error { constructor(message, status=400) { super(message); this.status=status; } }
 function demand(condition, message, status=400) { if (!condition) throw new ActionError(message,status); }
 function text(value, label, max=2000) { demand(typeof value==='string' && value.trim() && value.length<=max, `${label} is required (maximum ${max} characters)`); return value.trim(); }
-function atomic(file,value) { const tmp=file+'.'+randomUUID()+'.tmp'; fs.writeFileSync(tmp,JSON.stringify(value,null,2)+'\n',{flag:'wx',mode:0o600}); fs.renameSync(tmp,file); }
+function atomic(file,value) {const tmp=file+'.'+randomUUID()+'.tmp';try{const fd=fs.openSync(tmp,'wx',0o600);try{fs.writeFileSync(fd,JSON.stringify(value,null,2)+'\n');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}for(let i=0;;i++)try{fs.renameSync(tmp,file);break;}catch(e){if(!['EPERM','EACCES','EBUSY'].includes(e.code)||i>=5)throw e;Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,[5,10,20,40,80][i]);}}finally{try{fs.unlinkSync(tmp);}catch{}}}
 function keys(value, expected) { demand(value && typeof value==='object' && !Array.isArray(value), 'Expected object'); demand(Object.keys(value).every(k=>expected.includes(k)), 'Unexpected plan field'); }
 export function allowedPath(value) {
   const normalized=text(value,'Allowed path',240).replaceAll('\\','/').replace(/\/$/,'');
@@ -90,10 +90,20 @@ export class Orchestrator {
   }
   snapshot() {
     let accounts=[],errors=[]; try {accounts=this.accounts();}catch(e){errors.push('Accounts unavailable: '+e.message);}
-    const imported=this.imported(); return {ok:true,version:'0.2.0',readAt:now(),accounts,roles:this.state.roles,projects:[...this.state.projects,...imported.projects],tasks:[...this.state.tasks,...imported.tasks],events:this.state.events.slice(-300),capabilities:{planning:true,isolatedWrite:true,manualReview:true,privateIntegration:true,cancelOwnedCodex:true,cancelAntigravity:false,githubCli:this.githubCli,githubToken:!!process.env.TENX_GITHUB_TOKEN,legacyAccountManagement:true},errors:[...errors,...imported.errors]};
+    const imported=this.imported(); return {ok:true,version:'0.3.0',readAt:now(),accounts,roles:this.state.roles,projects:[...this.state.projects,...imported.projects],tasks:[...this.state.tasks,...imported.tasks],autonomousRuns:this.autonomous?.snapshot()||[],events:this.state.events.slice(-300),capabilities:{planning:true,autonomousCoS:!!this.autonomous,isolatedWrite:true,manualReview:true,privateIntegration:true,cancelOwnedCodex:true,cancelAntigravity:false,githubCli:this.githubCli,githubToken:!!process.env.TENX_GITHUB_TOKEN,legacyAccountManagement:true},errors:[...errors,...imported.errors]};
   }
   action(input) {const result=this.actionTail.then(()=>this.performAction(input));this.actionTail=result.catch(()=>{});return result;}
   delegateFromConversation(input) {const result=this.actionTail.then(()=>this.applyConversationPlan(input));this.actionTail=result.catch(()=>{});return result;}
+  installAutonomousPlan(input){const result=this.actionTail.then(()=>this.applyAutonomousPlan(input));this.actionTail=result.catch(()=>{});return result;}
+  async applyAutonomousPlan({run,document,sourceConversationId,sourceMessageId}){
+    const p=this.project(run.projectId);if(p.plan?.autonomousRunId===run.id)return {projectId:p.id,planVersion:p.plan.version,taskIds:this.state.tasks.filter(t=>t.autonomousRunId===run.id).map(t=>t.id),status:p.scheduler?.enabled?'running':'ready'};
+    for(const task of this.state.tasks.filter(t=>t.projectId===p.id&&t.roleId!=='cos'&&!['accepted','failed','rejected','cancelled'].includes(t.status)))demand(await this.autonomous.terminalTaskVerified(task),'Project has an unresolved existing plan',409);
+    const version=(p.plan?.version||0)+1,ids=new Map(document.tasks.map(t=>[t.id,randomUUID()]));
+    p.agents=document.agents.map(a=>({...a,autonomousRunId:run.id}));p.plan={version,approved:true,status:'ready',summary:document.goal,executionMode:document.executionMode,autonomousRunId:run.id,tasks:document.tasks,sourceConversationId,sourceMessageId};p.run=run.repoRun;p.scheduler=null;
+    for(const t of document.tasks){const account=this.account(t.profileId),agent=document.agents.find(a=>a.id===t.agentId);this.state.tasks.push(this.makeTask(p,{id:ids.get(t.id),planTaskId:t.id,title:t.title,prompt:`AUTHORIZED PRIVATE PROJECT VARIANT\nAgent ${agent.name}; role ${agent.role}; selected account ${account.id}.\nImplement this distinct feature: ${t.description}\nAllowed relative paths: ${JSON.stringify(t.allowedPaths)}\nActual acceptance: ${JSON.stringify(t.acceptance)}\nRequested output: ${JSON.stringify(t.output)}\nWrite only your owned worktree. Do not read outside-worktree skills or depend on historical absolute paths. Do not spawn/delegate agents, install dependencies, alter operational Viewer data/history, push, publish or merge primary. Preserve the private Viewer harness and its logger/history/mutex/title/audit hooks installed in this worktree. The collector performs offline build and private startup checks after your native correlated delivery; do not claim them from prose. Deliver a real distinct scoped source change beyond the private harness baseline and commit only scoped changes on the owned branch with hooks disabled. Report actual checks and limitations.`,profileId:account.id,provider:account.provider,roleId:t.roleId||agent.id,agentId:agent.id,projectAgentId:agent.id,dependsOn:t.dependsOn.map(id=>ids.get(id)),allowedPaths:t.allowedPaths,acceptance:t.acceptance,outputSpec:t.output,autonomousRunId:run.id,executionMode:document.executionMode,status:t.dependsOn.length?'planned':'ready',sourceConversationId,sourceMessageId}));}
+    run.taskIds=this.state.tasks.filter(t=>t.autonomousRunId===run.id).map(t=>t.id);run.agents=[run.agents[0],...document.agents];run.executionMode=document.executionMode;run.planVersion=version;run.status='running';
+    this.event({projectId:p.id},'autonomous_team','Project-scoped named agents and run/task correlation persisted together; no global role setup or primary merge');this.save();await this.start({projectId:p.id,maxConcurrency:2});return {projectId:p.id,planVersion:version,taskIds:run.taskIds,status:'running'};
+  }
   async applyConversationPlan({projectId,document,sourceConversationId,sourceMessageId}) {
     demand(!this.closed,'Runtime is shutting down',503);const p=this.project(projectId);
     demand(typeof sourceConversationId==='string'&&typeof sourceMessageId==='string','Conversation source is required');
@@ -115,6 +125,7 @@ export class Orchestrator {
   async performAction(input) {
     demand(input&&typeof input.action==='string','Action is required'); demand(!this.closed,'Runtime is shutting down',503);
     switch(input.action) {
+      case 'autonomous_run': demand(this.autonomous,'Autonomous CoS service unavailable',503);return this.autonomous.action(input);
       case 'create_project': return this.createProject(input);
       case 'create_github_project': return this.createGithubProject(input);
       case 'save_roles': return this.saveRoles(input.roles);
@@ -185,7 +196,7 @@ export class Orchestrator {
   async consume(task,result) {
     if(['cancelled','accepted','rejected','response_ready','failed','blocked'].includes(task.status))return;
     const before=JSON.stringify([task.threadId,task.response,task.error,task.workspaceVerified,task.status,task.events]);
-    task.threadId=result.threadId||task.threadId;task.response=(task.roleId==='cos'?result.finalResponse:null)||result.response||'';task.error=result.error||null;task.workspaceVerified=!!result.isolation?.workspaceVerified;
+    task.threadId=result.threadId||task.threadId;task.response=(task.roleId==='cos'?result.finalResponse:null)||result.response||'';task.error=result.error||null;task.workspaceVerified=!!result.isolation?.workspaceVerified;task.nativeReceipt=result.receipt||task.nativeReceipt||null;
     task.status=result.status==='blocked_before_send'?'blocked':result.status;task.events=Array.isArray(result.events)?result.events.slice(-60):(task.events||[]);const changed=before!==JSON.stringify([task.threadId,task.response,task.error,task.workspaceVerified,task.status,task.events]);if(changed)task.updatedAt=result.updatedAt||now();
     if(task.status==='response_ready'&&task.roleId==='cos') {
       const p=this.project(task.projectId);if(p.plan?.version!==task.planVersion||p.plan.status!=='generating')return;
@@ -226,14 +237,15 @@ export class Orchestrator {
       let occupied=tasks.filter(t=>active.has(t.status)).length;
       for(const task of tasks.filter(t=>['planned','ready'].includes(t.status))) {
         if(occupied>=p.scheduler.maxConcurrency)break;
-        const dependencies=task.dependsOn.map(id=>this.task(id));if(!dependencies.every(t=>t.status==='accepted'))continue;
+        const dependencies=task.dependsOn.map(id=>this.task(id));if(!dependencies.every(t=>t.status==='accepted'||task.executionMode==='collaborative'&&t.autonomousRunId===task.autonomousRunId&&t.verification?.status==='passed'))continue;
         task.status='preparing';task.attemptId=randomUUID();task.runId=p.run.runId;task.updatedAt=now();this.save();occupied++;
         try {
-          this.account(task.profileId);for(const dep of dependencies)await this.verifyAccepted(dep);
+          this.account(task.profileId);for(const dep of dependencies)if(dep.status==='accepted')await this.verifyAccepted(dep);else await this.autonomous.verifyVerifiedTask(dep);
           const a=await this.worktrees.prepareAssignment({projectPath:p.path,runId:p.run.runId,assignmentId:task.attemptId,owner:task.profileId,taskMode:'isolated-write'});
           task.executionPath=a.worktreePath;task.branch=a.branch;
+          if(task.autonomousRunId)await this.autonomous.prepareTask(task);
           for(const dep of dependencies)await this.worktrees.git(a.worktreePath,['merge','--no-edit',dep.artifact.head],{env:gitEnv});
-          task.baseCommit=(await this.worktrees.git(a.worktreePath,['rev-parse','HEAD'])).trim();task.status='running';task.prompt+=`\nSeeded accepted dependency baseline: ${task.baseCommit}\n`+dependencies.map(d=>`Accepted prerequisite ${d.title}: HEAD ${d.artifact.head}; digest ${d.review.artifactDigest}`).join('\n');this.event(task,'dispatch','Owned worktree and accepted prerequisite commits verified');this.save();
+          task.baseCommit=(await this.worktrees.git(a.worktreePath,['rev-parse','HEAD'])).trim();task.status='running';task.prompt+=`\nFeature baseline after private harness/verified dependency seeding: ${task.baseCommit}\n`+dependencies.map(d=>`Verified prerequisite ${d.title}: HEAD ${d.artifact.head}; digest ${d.review?.artifactDigest||d.verification?.artifactDigest}`).join('\n');this.event(task,'dispatch','Owned worktree and exact prerequisite commits verified');this.save();
           this.track(this.dispatch(task,{projectPath:p.path,runId:p.run.runId,taskMode:'isolated-write'}));
         }catch(e){task.status='blocked';task.error=e.message;task.updatedAt=now();this.event(task,'dispatch_blocked',e.message);this.save();occupied--;}
       }
@@ -279,6 +291,7 @@ export class Orchestrator {
   }
   async integrate(projectId) {
     const p=this.project(projectId);demand(p.plan?.approved&&p.run,'Approved dispatched plan required',409);const tasks=this.state.tasks.filter(t=>t.projectId===p.id&&t.planVersion===p.plan.version&&t.roleId!=='cos');demand(tasks.length&&tasks.every(t=>t.status==='accepted'),'Every current plan artifact must be explicitly accepted',409);
+    demand(p.plan.executionMode!=='variants','Separate variants must not be merged into one output',409);
     for(const task of tasks)await this.verifyAccepted(task);
     const a=await this.worktrees.prepareAssignment({projectPath:p.path,runId:p.run.runId,assignmentId:'integration-'+randomUUID(),owner:'coordinator',taskMode:'isolated-write'});let conflict=false,error=null;
     for(const task of tasks)try{
