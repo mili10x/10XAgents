@@ -4,7 +4,7 @@ import { WorktreeManager } from './worktrees.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID, createHash } from 'node:crypto';
@@ -12,6 +12,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import readline from 'node:readline';
 
 const execFileAsync = promisify(execFile);
+let resolvedCodexCliBinary;
 
 const PRIVATE_DATA_ROOT = process.env.TENX_AGENTS_DATA_ROOT || path.join(process.env.LOCALAPPDATA || os.homedir(), '10XAgents');
 const STORAGE_ROOT = path.join(PRIVATE_DATA_ROOT, 'accounts');
@@ -74,25 +75,49 @@ function resolveAntigravityLsBinary() {
 export function resolveCodexCliBinary() {
   const exists=file=>{try{return fs.statSync(file).isFile();}catch{return false;}};
   if(process.env.TENX_CODEX_BINARY){if(exists(process.env.TENX_CODEX_BINARY))return process.env.TENX_CODEX_BINARY;throw new Error('TENX_CODEX_BINARY is unavailable');}
+  if(resolvedCodexCliBinary&&exists(resolvedCodexCliBinary))return resolvedCodexCliBinary;
+  const candidates=[];
+  const add=file=>{if(file&&!candidates.some(item=>path.resolve(item).toLowerCase()===path.resolve(file).toLowerCase()))candidates.push(file);};
+  const localAppData=process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData','Local');
+  const desktopBin=path.join(localAppData,'OpenAI','Codex','bin');
+  add(path.join(desktopBin,'codex.exe'));
+  try{for(const entry of fs.readdirSync(desktopBin,{withFileTypes:true}))if(entry.isDirectory())add(path.join(desktopBin,entry.name,'codex.exe'));}catch{}
+  add(path.join(localAppData,'Programs','OpenAI','Codex','bin','codex.exe'));
   for(const dir of (process.env.PATH||'').split(path.delimiter)){
     const candidate=path.join(dir,process.platform==='win32'?'codex.exe':'codex');
-    if(exists(candidate))return candidate;
+    add(candidate);
   }
   const npmRoot=path.join(process.env.APPDATA||path.join(os.homedir(),'AppData','Roaming'),'npm','node_modules','@openai');
-  for(const candidate of [path.join(npmRoot,'codex-win32-x64','vendor','x86_64-pc-windows-msvc','codex','codex.exe'),path.join(npmRoot,'codex','node_modules','@openai','codex-win32-x64','vendor','x86_64-pc-windows-msvc','codex','codex.exe'),path.join(npmRoot,'codex','vendor','x86_64-pc-windows-msvc','codex','codex.exe')])if(exists(candidate))return candidate;
+  for(const candidate of [path.join(npmRoot,'codex-win32-x64','vendor','x86_64-pc-windows-msvc','codex','codex.exe'),path.join(npmRoot,'codex','node_modules','@openai','codex-win32-x64','vendor','x86_64-pc-windows-msvc','codex','codex.exe'),path.join(npmRoot,'codex','vendor','x86_64-pc-windows-msvc','codex','codex.exe')])add(candidate);
   const winApps = 'C:\\Program Files\\WindowsApps';
   try {
     if (fs.existsSync(winApps)) {
       const dirs = fs.readdirSync(winApps).filter(d => d.startsWith('OpenAI.Codex_')).sort().reverse();
       for (const d of dirs) {
         const candidate = path.join(winApps, d, 'app', 'resources', 'codex.exe');
-        if (exists(candidate)) return candidate;
+        add(candidate);
       }
     }
   } catch {}
   const known = 'C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1007.2314.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe';
-  if (exists(known)) return known;
-  return 'codex.exe';
+  add(known);
+  const installed=candidates.filter(exists).map((file,index)=>{
+    try {
+      const output=execFileSync(file,['--version'],{windowsHide:true,encoding:'utf8',timeout:5000,stdio:['ignore','pipe','ignore']});
+      const match=/codex-cli\s+(\d+)\.(\d+)\.(\d+)(?:-([^\s]+))?/i.exec(output);
+      return {file,index,version:match?[Number(match[1]),Number(match[2]),Number(match[3]),match[4]||'']:null};
+    } catch { return {file,index,version:null}; }
+  });
+  const compare=(left,right)=>{
+    for(let i=0;i<3;i++)if(left[i]!==right[i])return left[i]-right[i];
+    if(left[3]===right[3])return 0;
+    if(!left[3])return 1;
+    if(!right[3])return -1;
+    return left[3].localeCompare(right[3],undefined,{numeric:true,sensitivity:'base'});
+  };
+  installed.sort((a,b)=>a.version&&b.version?compare(b.version,a.version):a.version?-1:b.version?1:a.index-b.index);
+  resolvedCodexCliBinary=installed[0]?.file||'codex.exe';
+  return resolvedCodexCliBinary;
 }
 
 function checkHttpHealth(port, timeoutMs = 800) {
@@ -756,6 +781,9 @@ export class MultiSpaceUnifyEngine {
         const text=(p.content||[]).map(item=>item.text||'').join('\n');
         const matches=text.includes(`[10X-WORKTREE-REQUEST:${row.task_id}]`);
         if(matches&&currentRoot&&path.resolve(currentRoot).toLowerCase()===path.resolve(row.project_path).toLowerCase()){markerCount++;turnId=p.internal_chat_message_metadata_passthrough?.turn_id||currentTurnId;if(turnId)matchingTurns.add(turnId);}
+      }
+      if(turnId&&!laterUserTurn&&entry.type==='response_item'&&['custom_tool_call_output','function_call_output'].includes(p.type)&&/blocked by policy|rejected.*policy/i.test(JSON.stringify(p.output))){
+        this.db.prepare('INSERT OR IGNORE INTO unify_events VALUES (?,?,?,?,?)').run(`${row.task_id}:policy:${p.call_id||createHash('sha256').update(JSON.stringify(p.output)).digest('hex')}`,row.task_id,entry.timestamp,'policy_denied','Native environment policy denied a requested command; project inspection is not proven by that command');
       }
       if(entry.type==='event_msg'&&p.type==='task_complete'&&turnId&&p.turn_id===turnId){completion=p;completionAt=entry.timestamp;}
     }

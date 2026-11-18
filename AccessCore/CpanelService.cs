@@ -16,7 +16,13 @@ public static class CpanelService
 
     static CpanelService()
     {
-        _httpClient = new HttpClient() { Timeout = TimeSpan.FromSeconds(20) };
+        var handler = new SocketsHttpHandler
+        {
+            UseProxy = false,
+            AllowAutoRedirect = false,
+            ConnectCallback = DirectAccessNetwork.ConnectHttpAsync
+        };
+        _httpClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
     }
 
     public static async Task<(bool success, string message, JsonDocument? data)> CallUapiAsync(string siteId, string module, string function, Dictionary<string, string>? parameters = null)

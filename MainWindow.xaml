@@ -7,6 +7,7 @@
         Height="840"
         MinWidth="420"
         MinHeight="540"
+        WindowState="Maximized"
         WindowStartupLocation="CenterScreen"
         Background="#111214">
     <Grid Background="#111214">

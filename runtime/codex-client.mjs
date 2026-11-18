@@ -22,14 +22,15 @@ export class CodexConnection extends EventEmitter {
     if(profile.appKind!=='codex')throw new CodexRpcError('The conversation brain requires a Codex account');
     if(!this.engine.inspectProfileAuth(profile).loggedIn)throw new CodexRpcError('Selected Codex account is not authenticated');
     const paths=this.engine.getProfilePaths(profile);
-    const args=['app-server','--listen','stdio://','-c','default_permissions=":read-only"','-c','approval_policy="never"','-c','features.multi_agent=false','-c','mcp_servers={}'];
+    // An empty MCP table is merged with profile settings; it does not remove
+    // inherited entries. Explicitly disable the legacy access launcher here.
+    const args=['app-server','--listen','stdio://','-c','default_permissions=":read-only"','-c','approval_policy="never"','-c','features.multi_agent=false','-c','mcp_servers.10xaccess.enabled=false','-c','mcp_servers.10xaccess.command="10xagents-disabled-legacy-access"'];
     this.child=(this.engine.spawnProcess||spawn)(resolveCodexCliBinary(),args,{windowsHide:true,stdio:['pipe','pipe','pipe'],env:{...process.env,CODEX_HOME:paths.codexHome}});
     this.engine.appServerConnections?.add(this);
     this.reader=readline.createInterface({input:this.child.stdout,crlfDelay:Infinity});
     this.reader.on('line',line=>{
-      if(line.length>8*1024*1024){this.fail(new CodexRpcError('Codex protocol message exceeds bounded limit',{uncertain:true}));return;}
       let message;try{message=JSON.parse(line);}catch{return;}
-      if(message.method&&message.id!==undefined){this.denyRequest(message);return;}
+      if(message.method&&message.id!==undefined){this.handleRequest(message);return;}
       if(message.id!==undefined){const waiter=this.pending.get(message.id);if(!waiter)return;this.pending.delete(message.id);clearTimeout(waiter.timer);if(message.error)waiter.reject(new CodexRpcError(message.error.message||'Codex RPC failed',{code:message.error.code}));else waiter.resolve(message.result);return;}
       if(typeof message.method==='string')this.emit('notification',message);
     });
@@ -55,6 +56,12 @@ export class CodexConnection extends EventEmitter {
       }else this.write({id:message.id,error:{code:-32601,message:'Server-initiated action is not authorized by the private brain'}});
       this.emit('notification',{method:'10x/approvalDenied',params:{requestMethod:message.method}});
     }catch{}
+  }
+  handleRequest(message){
+    if(message.method!=='item/tool/call'||!this.toolHandler){this.denyRequest(message);return;}
+    Promise.resolve().then(()=>this.toolHandler(message.params)).then(data=>{
+      this.write({id:message.id,result:{success:true,contentItems:[{type:'inputText',text:JSON.stringify(data)}]}});
+    }).catch(error=>{try{this.write({id:message.id,result:{success:false,contentItems:[{type:'inputText',text:JSON.stringify({error:error.message})}]}});}catch{}});
   }
   fail(error){for(const waiter of this.pending.values()){clearTimeout(waiter.timer);waiter.reject(error);}this.pending.clear();this.emit('disconnect',error);}
   async close() {

@@ -5,6 +5,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createHash,randomUUID} from 'node:crypto';
 import {ActionError,allowedPath} from './orchestrator.mjs';
+import {deleteDeliveryFiles} from './output-storage.mjs';
 
 const execute=promisify(execFile),sha=value=>createHash('sha256').update(value).digest('hex');
 export const OUTPUT_CHECK_REVISION='viewer-build-v2';
@@ -50,7 +51,8 @@ export class VariantOutputCollector {
   async close(){this.closed=true;await Promise.allSettled([...this.owned].map(child=>this.core.engine.stopProcess?.(child)));}
   async collect(task,agent){
     const checks=[];const actual=(await this.core.artifact(task)).value;
-    demand(task.nativeReceipt?.observed&&task.nativeReceipt.requestId===task.attemptId&&task.nativeReceipt.threadId===task.threadId&&task.workspaceVerified,'Native correlated request/workspace delivery is not proven');checks.push(check('native delivery','passed',`${task.provider}: exact request ${task.attemptId}, thread ${task.threadId}, verified owned workspace`));
+    if(!!task.apiKeyId){demand(this.core.apiDeliveryVerified(task),'Exact API key/model/workspace delivery is not proven');checks.push(check('API delivery','passed',`${task.provider}: exact request ${task.attemptId}, model ${task.apiModel}, verified owned workspace`));}
+    else{demand(task.nativeReceipt?.observed&&task.nativeReceipt.requestId===task.attemptId&&task.nativeReceipt.threadId===task.threadId&&task.workspaceVerified,'Native correlated request/workspace delivery is not proven');checks.push(check('native delivery','passed',`${task.provider}: exact request ${task.attemptId}, thread ${task.threadId}, verified owned workspace`));}
     demand(task.response&&actual.changedFiles.length,'Delivered prose has no scoped changed source artifact');
     if(task.outputSpec.kind==='windows-portable')demand(actual.changedFiles.some(n=>/\.(cs|xaml)$/i.test(n)&&n!==task.variantIsolation?.helper),'Windows feature output needs real source changes beyond the private harness');
     if((await this.core.worktrees.git(task.executionPath,['status','--porcelain'])).trim())await this.core.worktrees.checkpoint(task.attemptId,'Autonomous delivered variant '+task.id);
@@ -79,12 +81,28 @@ export class VariantOutputCollector {
     const outputId=randomUUID(),bytes=fs.readFileSync(emitted),stored=path.join(dir,outputId+'-'+filename);fs.copyFileSync(emitted,stored);const output={id:outputId,outputId,taskId:task.id,agentId:agent.id,title:task.title,kind,filename,url:`/api/outputs/${task.id}/${outputId}`,sha256:sha(bytes),commit:committed.head,checks,path:stored,size:bytes.length};
     task.verification={status:checks.some(c=>c.status!=='passed')?'failed':'passed',kind:'automated-output',revision:OUTPUT_CHECK_REVISION,commit:committed.head,artifactDigest:committed.digest,checks};return output;
   }
-  availability(output){try{const file=safeFile(path.join(this.root,output.taskId),path.basename(output.path));return fs.statSync(file).size===output.size?{status:'available'}:{status:'invalid',error:'اندازهٔ فایل با خروجی ثبت‌شده مطابقت ندارد.'};}catch{return {status:'missing',error:'فایل خروجی در آرشیو موجود یا قابل دسترسی نیست.'};}}
+  availability(output){if(output.deletion)return {status:output.deletion.status==='deleted'?'deleted':'delete_pending',error:output.deletion.error||'خروجی با درخواست شما حذف شده است.'};try{const file=safeFile(path.join(this.root,output.taskId),path.basename(output.path));return fs.statSync(file).size===output.size&&(!output.manualReview?.accepted||sha(fs.readFileSync(file))===output.sha256)?{status:'available'}:{status:'invalid',error:'اندازهٔ فایل با خروجی ثبت‌شده مطابقت ندارد.'};}catch{return {status:'missing',error:'فایل خروجی در آرشیو موجود یا قابل دسترسی نیست.'};}}
   verifyDownload(output){
+    demand(!output.deletion,'این خروجی حذف شده یا در حال حذف است.');
     let file;try{file=safeFile(path.join(this.root,output.taskId),path.basename(output.path));}catch(error){if(error.code==='ENOENT')throw new ActionError('فایل خروجی در آرشیو یافت نشد.',404);throw new ActionError('فایل خروجی در آرشیو قابل دسترسی نیست.',409);}
     demand(fs.statSync(file).size===output.size&&sha(fs.readFileSync(file))===output.sha256,'محتوای فایل با هش خروجی ثبت‌شده مطابقت ندارد؛ دریافت متوقف شد.');return file;
   }
+  deleteOutputFiles(run,output){
+    demand([run.id,output.id,output.taskId].every(id=>/^[0-9a-f-]{36}$/i.test(id)),'Invalid archive identity');
+    const dir=path.join(this.root,run.id),targets=[];
+    if(output.kind==='run-report'){
+      if(fs.existsSync(dir))for(const name of fs.readdirSync(dir))if(/^[0-9a-f-]{36}-autonomous-run-report\.json$/i.test(name))targets.push(path.join(dir,name));
+    }else{
+      demand(!run.outputs.some(o=>o.id!==output.id&&o.taskId===output.taskId&&!o.deletion),'Shared output directory requires individual ownership review');
+      targets.push(path.join(this.root,output.taskId));
+    }
+    // Include previous cached bundles and abandoned bundle stages, which contain copies.
+    if(fs.existsSync(dir))for(const name of fs.readdirSync(dir))if(/^[0-9a-f-]{36}-10XAgents-[0-9a-f]{8}-outputs\.zip$/i.test(name)||name.startsWith('bundle-stage-'))targets.push(path.join(dir,name));
+    if(run.bundle?.path)targets.push(run.bundle.path);
+    return deleteDeliveryFiles(this.root,targets);
+  }
   async bundle(run){
+    demand(!run.deliveryRemovedAt,'بخشی از خروجی‌ها با درخواست شما حذف شده؛ بستهٔ کامل بازسازی نمی‌شود.');
     demand(run.status==='succeeded'&&run.taskIds.length>0,'بستهٔ کامل فقط برای اجرای موفق آماده می‌شود.');
     const outputs=run.outputs.filter(o=>o.kind!=='run-report').sort((a,b)=>a.id.localeCompare(b.id)),report=run.outputs.find(o=>o.kind==='run-report');
     demand(outputs.length===run.taskIds.length&&new Set(outputs.map(o=>o.taskId)).size===run.taskIds.length&&outputs.every(o=>run.taskIds.includes(o.taskId)&&this.core.task(o.taskId).verification?.status==='passed')&&report,'فایل‌های نهایی یا گزارش این اجرا کامل نیست.');

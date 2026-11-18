@@ -41,10 +41,10 @@ namespace TenXMultiSpace
                 if(File.Exists(icoPath)) Icon=System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(icoPath));
                 _trayIcon=new NotifyIcon{Text="10XAgents",Icon=File.Exists(icoPath)?new Icon(icoPath):SystemIcons.Application,Visible=true};
                 var menu=new ContextMenuStrip();
-                menu.Items.Add("باز کردن 10XAgents",null,(_,_)=>{Show();WindowState=WindowState.Normal;Activate();});
+                menu.Items.Add("باز کردن 10XAgents",null,(_,_)=>{Show();WindowState=WindowState.Maximized;Activate();});
                 menu.Items.Add("خروج",null,(_,_)=>Close());
                 _trayIcon.ContextMenuStrip=menu;
-                _trayIcon.DoubleClick+=(_,_)=>{Show();WindowState=WindowState.Normal;Activate();};
+                _trayIcon.DoubleClick+=(_,_)=>{Show();WindowState=WindowState.Maximized;Activate();};
             }
             catch{ }
             Loaded+=MainWindow_Loaded;
@@ -69,9 +69,9 @@ namespace TenXMultiSpace
         {
             try
             {
-                await Task.Run(()=>SiteManager.Configure(_dataRoot));
+                await Task.Run(()=>{SiteManager.Configure(_dataRoot);ApiVaultController.Configure(_dataRoot);});
                 var hwnd=new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
-                ShowWindow(hwnd,1);SetForegroundWindow(hwnd);WindowState=WindowState.Normal;Activate();
+                ShowWindow(hwnd,3);SetForegroundWindow(hwnd);WindowState=WindowState.Maximized;Activate();
                 File.AppendAllText(_startupLog,"Native window ready "+hwnd+Environment.NewLine);
                 var node=Path.Combine(AppContext.BaseDirectory,"runtime","node.exe");
                 if(!File.Exists(node)) node="node";
@@ -117,6 +117,12 @@ namespace TenXMultiSpace
                     File.AppendAllText(_startupLog,"Navigation ready 10XAgents "+DateTimeOffset.UtcNow.ToString("O")+Environment.NewLine);
                     if(TrustedSource(web.Source)&&new Uri(web.Source).AbsolutePath=="/legacy")
                         await web.ExecuteScriptAsync("if(!document.getElementById('tenx-return')){const b=document.createElement('a');b.id='tenx-return';b.href='/';b.textContent='بازگشت به 10XAgents';b.style.cssText='position:fixed;bottom:16px;left:16px;z-index:99999;background:#dea278;color:#111214;padding:12px 20px;border-radius:8px;font:14px Tahoma;text-decoration:none';document.body.appendChild(b);}");
+                    var captureScript=Environment.GetEnvironmentVariable("TENX_CAPTURE_SCRIPT");
+                    if(!string.IsNullOrWhiteSpace(captureScript))
+                    {
+                        await web.ExecuteScriptAsync(captureScript);
+                        await Task.Delay(1500);
+                    }
                     var capture=Environment.GetEnvironmentVariable("TENX_CAPTURE_PATH");
                     if(!string.IsNullOrWhiteSpace(capture))
                     {
@@ -146,14 +152,19 @@ namespace TenXMultiSpace
             JObject request;
             try{request=JObject.Parse(line);}catch{return;}
             var requestType=request["type"]?.ToString();
-            if((requestType!="tenx:account_request"&&requestType!="tenx:access_request")||!Guid.TryParse(request["id"]?.ToString(),out var requestId))return;
+            if((requestType!="tenx:account_request"&&requestType!="tenx:access_request"&&requestType!="tenx:api_request")||!Guid.TryParse(request["id"]?.ToString(),out var requestId))return;
             bool ok=false;object? data=null;string? error=null;
             try
             {
                 var action=request["action"]?.ToString();
                 var payload=request["payload"] as JObject ?? new JObject();
                 var profileId=payload["profileId"]?.ToString()??"";
-                if(requestType=="tenx:access_request")
+                if(requestType=="tenx:api_request")
+                {
+                    data=await ApiVaultController.HandleAsync(action,payload);
+                    ok=true;
+                }
+                else if(requestType=="tenx:access_request")
                 {
                     data=await AccessController.HandleAsync(action,payload);
                     ok=true;
@@ -194,7 +205,7 @@ namespace TenXMultiSpace
             catch(Exception ex){error=ex.Message;}
             try
             {
-                var response=JsonConvert.SerializeObject(new{type=requestType=="tenx:access_request"?"tenx:access_result":"tenx:account_result",id=requestId.ToString(),ok,data,error});
+                var response=JsonConvert.SerializeObject(new{type=requestType=="tenx:api_request"?"tenx:api_result":requestType=="tenx:access_request"?"tenx:access_result":"tenx:account_result",id=requestId.ToString(),ok,data,error});
                 await _accountInput.WaitAsync();
                 try{if(_runtime is {HasExited:false})await _runtime.StandardInput.WriteLineAsync(response);}
                 finally{_accountInput.Release();}
@@ -231,7 +242,7 @@ namespace TenXMultiSpace
                 string action = req["action"]?.ToString() ?? string.Empty;
                 string reqId = req["reqId"]?.ToString() ?? string.Empty;
                 string profileId = req["profileId"]?.ToString() ?? string.Empty;
-                if (action != "pick_folder" && new Uri(e.Source).AbsolutePath != "/legacy") { SendResponse(reqId, false, "عملیات حساب فقط در بخش مدیریت حساب‌ها مجاز است.", null); return; }
+                if (action is not ("pick_folder" or "pick_file") && new Uri(e.Source).AbsolutePath != "/legacy") { SendResponse(reqId, false, "عملیات حساب فقط در بخش مدیریت حساب‌ها مجاز است.", null); return; }
                 string actionLog = Path.Combine(_dataRoot, "account-actions.log");
                 if (action != "get_overview")
                 {
@@ -351,6 +362,23 @@ namespace TenXMultiSpace
                         };
                         var dr = dialog.ShowDialog();
                         string picked = dr == System.Windows.Forms.DialogResult.OK ? dialog.SelectedPath : string.Empty;
+                        SendResponse(reqId, true, "OK", new { path = picked });
+                        break;
+                    }
+
+                    case "pick_file":
+                    {
+                        using var dialog = new OpenFileDialog
+                        {
+                            Title = "انتخاب فایل برای آپلود امن در هاست",
+                            CheckFileExists = true,
+                            CheckPathExists = true,
+                            Multiselect = false,
+                            RestoreDirectory = true,
+                            Filter = "همه فایل‌ها (*.*)|*.*"
+                        };
+                        var dr = dialog.ShowDialog();
+                        string picked = dr == System.Windows.Forms.DialogResult.OK ? dialog.FileName : string.Empty;
                         SendResponse(reqId, true, "OK", new { path = picked });
                         break;
                     }

@@ -22,7 +22,7 @@ class FixtureEngine {
   constructor(worktrees){this.worktrees=worktrees;this.requests=new Map();this.count=0;}
   listAccounts(){return [{profileId:'fixture-codex',name:'Fixture only',appKind:'codex',email:'fixture@example.invalid',loggedIn:true}];}
   async sendTask(input){if(this.requests.has(input.requestId))return this.requests.get(input.requestId);this.count++;let result;
-    if(input.taskMode==='read-only')result={status:'response_ready',response:JSON.stringify(plan),threadId:'fixture-plan',updatedAt:new Date().toISOString()};
+    if(input.taskMode==='read-only')result={status:'response_ready',response:JSON.stringify({...plan,readiness:'ready',blockers:[]}),threadId:'fixture-plan',updatedAt:new Date().toISOString()};
     else {const assignment=await this.worktrees.verifyAssignment(input.requestId);await this.worktrees.markVerified(assignment);const isFirst=input.title==='Modify first file';fs.writeFileSync(path.join(assignment.worktreePath,isFirst?'first.txt':'second.txt'),isFirst?'accepted first fixture\n':fs.readFileSync(path.join(assignment.worktreePath,'first.txt'),'utf8'));result={status:'response_ready',response:'Deterministic fixture wrote actual Git worktree output',threadId:'fixture-'+input.requestId,isolation:{...assignment,workspaceVerified:true},updatedAt:new Date().toISOString()};}
     this.requests.set(input.requestId,result);return result;}
   async getTaskStatus(id){const value=this.requests.get(id);if(!value)throw new Error('Fixture exact request absent');return value;}
@@ -33,8 +33,8 @@ async function drain(runtime){for(let i=0;i<20&&runtime.pending.size;i++)await P
 async function fixture(){const root=temp(),source=path.join(root,'source');fs.mkdirSync(source);await git(source,['init']);fs.writeFileSync(path.join(source,'first.txt'),'original fixture\n');await git(source,['add','.']);await git(source,['commit','-m','Fixture baseline']);const head=await git(source,['rev-parse','HEAD']);const worktrees=new WorktreeManager({root:path.join(root,'owned')});const engine=new FixtureEngine(worktrees);const runtime=new Orchestrator({dataRoot:path.join(root,'data'),storageRoot:path.join(root,'absent-installed'),worktrees,engine,refreshInterval:0});return {root,source,head,worktrees,engine,runtime};}
 async function planned(f){const project=await f.runtime.action({action:'create_project',name:'Fixture',path:f.source,goal:'Fixture-only bounded goal',criteria:'Real Git isolation evidence'});await f.runtime.action({action:'save_roles',roles});await f.runtime.action({action:'plan',projectId:project.id,profileId:'fixture-codex'});await drain(f.runtime);await f.runtime.action({action:'approve_plan',projectId:project.id,version:project.plan.version});return project;}
 
-test('fixture HTTP: deny missing session, foreign Host/Origin, oversized JSON and state file access',async()=>{
-  const root=temp(),runtime={snapshot:()=>({ok:true,fixture:true}),action:async()=>({fixture:true}),close:async()=>{}};
+test('fixture HTTP: deny missing session, foreign Host/Origin and state file access; preserve long authorized messages',async()=>{
+  const root=temp(),runtime={snapshot:()=>({ok:true,fixture:true}),action:async input=>({fixture:true,length:input.x?.length}),close:async()=>{}};
   const conversations={snapshot:()=>[],models:async()=>({fixture:true}),detail:async()=>({fixture:true}),action:async()=>({fixture:true}),close:async()=>{}};
   const app=await startServer({dataRoot:root,orchestrator:runtime,conversationManager:conversations,launchFile:path.join(root,'launch.json'),uiRoot:root});
   try {
@@ -43,7 +43,7 @@ test('fixture HTTP: deny missing session, foreign Host/Origin, oversized JSON an
     const login=await fetch(app.launch.url,{redirect:'manual'});assert.equal(login.status,303);const cookie=login.headers.get('set-cookie').split(';')[0];assert.match(login.headers.get('set-cookie'),/HttpOnly; SameSite=Strict/);
     assert.equal((await fetch(app.origin+'/api/state',{headers:{Cookie:cookie}})).status,200);
     assert.equal((await fetch(app.origin+'/api/action',{method:'POST',headers:{Cookie:cookie,Origin:'https://external.invalid','Content-Type':'application/json'},body:'{}'})).status,403);
-    assert.equal((await fetch(app.origin+'/api/action',{method:'POST',headers:{Cookie:cookie,Origin:app.origin,'Content-Type':'application/json'},body:JSON.stringify({action:'fixture',x:'x'.repeat(66000)})})).status,413);
+    const long=await fetch(app.origin+'/api/action',{method:'POST',headers:{Cookie:cookie,Origin:app.origin,'Content-Type':'application/json'},body:JSON.stringify({action:'fixture',x:'x'.repeat(66000)})});assert.equal(long.status,200);assert.equal((await long.json()).data.length,66000);
     assert.equal((await fetch(app.origin+'/state.json',{headers:{Cookie:cookie}})).status,404);
     assert.equal((await fetch(app.origin+'/api/action',{method:'POST',headers:{Cookie:cookie,Origin:app.origin,'Content-Type':'application/json'},body:'{"action":"fixture"}'})).status,200);
   }finally{await app.close();}
@@ -51,11 +51,31 @@ test('fixture HTTP: deny missing session, foreign Host/Origin, oversized JSON an
 
 test('fixture schema: reject cycle, unassigned role, whole-root/private paths and extra fields',()=>{
   assert.equal(validatePlan(plan,roles).tasks.length,2);
+  const expanded=structuredClone(plan);expanded.tasks[0].allowedPaths=Array.from({length:20},(_,i)=>`src/component-${i}.tsx`);assert.equal(validatePlan(expanded,roles).tasks[0].allowedPaths.length,20);
+  expanded.tasks[0].allowedPaths=[];assert.throws(()=>validatePlan(expanded,roles),/one or more explicit/);
   const cycle=structuredClone(plan);cycle.tasks[0].dependsOn=['second'];assert.throws(()=>validatePlan(cycle,roles),/cycle/);
   const scope=structuredClone(plan);scope.tasks[0].allowedPaths=['..\\outside'];assert.throws(()=>validatePlan(scope,roles),/relative/);
   scope.tasks[0].allowedPaths=['.env'];assert.throws(()=>validatePlan(scope,roles),/relative/);
   assert.throws(()=>validatePlan({...plan,extra:true},roles),/Unexpected/);
   assert.throws(()=>validatePlan(plan,[{id:'coder',profileId:null}]),/assigned/);
+});
+
+test('task removal persists without deleting output or bypassing active execution/dependencies',async()=>{
+  const f=await fixture();let restored;
+  try{
+    const p=await f.runtime.action({action:'create_project',name:'Removal fixture',path:f.source,goal:'Fixture only',criteria:'Persist removal without losing files'});
+    p.plan={version:1,status:'ready',approved:true,tasks:[]};p.scheduler={enabled:true};
+    const output=path.join(f.root,'retained-output.txt');fs.writeFileSync(output,'retained exact bytes');
+    const done=f.runtime.makeTask(p,{title:'Finished fixture',status:'response_ready',response:'Retained response',executionPath:f.root});
+    const pending=f.runtime.makeTask(p,{title:'Unstarted fixture',status:'ready'}),dependent=f.runtime.makeTask(p,{title:'Dependent fixture',status:'planned',dependsOn:[pending.id]});
+    const running=f.runtime.makeTask(p,{title:'Active fixture',status:'running'});f.runtime.state.tasks.push(done,pending,dependent,running);f.runtime.save();
+    await assert.rejects(f.runtime.action({action:'remove_task',taskId:running.id}),e=>e.status===409);assert(f.runtime.snapshot().tasks.some(t=>t.id===running.id));
+    const removed=await f.runtime.action({action:'remove_task',taskId:done.id});assert.equal(removed.removed,true);assert(!f.runtime.snapshot().tasks.some(t=>t.id===done.id));assert.equal(f.runtime.task(done.id).response,'Retained response');assert.equal(fs.readFileSync(output,'utf8'),'retained exact bytes');assert.equal(p.plan.approved,true);
+    assert.deepEqual(await f.runtime.action({action:'remove_task',taskId:done.id}),removed);
+    await f.runtime.action({action:'remove_task',taskId:pending.id});assert.equal(pending.status,'cancelled');assert.equal(p.plan.status,'invalidated');assert.equal(p.plan.approved,false);assert.equal(p.scheduler.enabled,false);assert.deepEqual(dependent.dependsOn,[pending.id]);await assert.rejects(f.runtime.action({action:'start',projectId:p.id}),/Approve/);
+    running.status='cancelled';await f.runtime.close();restored=new Orchestrator({dataRoot:f.runtime.dataRoot,engine:f.engine,worktrees:f.worktrees,storageRoot:f.runtime.storageRoot,refreshInterval:0});
+    assert(!restored.snapshot().tasks.some(t=>t.id===done.id||t.id===pending.id));assert.equal(restored.task(done.id).response,'Retained response');assert.equal(fs.readFileSync(output,'utf8'),'retained exact bytes');assert.equal(f.engine.count,0);
+  }finally{await (restored||f.runtime).close();}
 });
 
 test('fixture actual Git: dependent dispatch waits for acceptance, exact commits integrate privately, original source preserved',async()=>{

@@ -76,6 +76,7 @@ namespace TenXMultiSpace
             out PROCESS_INFORMATION lpProcessInformation);
 
         private const int SW_SHOWNORMAL = 1;
+        private const int SW_SHOWMAXIMIZED = 3;
         private const int SW_RESTORE = 9;
         private const int UOI_NAME = 2;
 
@@ -96,7 +97,7 @@ namespace TenXMultiSpace
                         si.cb = Marshal.SizeOf(si);
                         si.lpDesktop = @"Winsta0\Default";
                         si.dwFlags = 1; // STARTF_USESHOWWINDOW
-                        si.wShowWindow = SW_SHOWNORMAL;
+                        si.wShowWindow = SW_SHOWMAXIMIZED;
 
                         var cmd = new StringBuilder($"\"{exePath}\"");
                         foreach (var arg in e.Args) cmd.Append(' ').Append(QuoteArgument(arg));
@@ -119,7 +120,7 @@ namespace TenXMultiSpace
             if(!_ownsInstance)
             {
                 foreach(var existing in Process.GetProcessesByName("10XAgents"))
-                    try{if(existing.MainWindowHandle!=IntPtr.Zero){ShowWindowAsync(existing.MainWindowHandle,SW_RESTORE);SetForegroundWindow(existing.MainWindowHandle);break;}}catch{ }
+                    try{if(existing.MainWindowHandle!=IntPtr.Zero){ShowWindowAsync(existing.MainWindowHandle,SW_SHOWMAXIMIZED);SetForegroundWindow(existing.MainWindowHandle);break;}}catch{ }
                 Shutdown();return;
             }
             base.OnStartup(e);

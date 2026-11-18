@@ -15,13 +15,13 @@ export function autonomousBrainSchema(profileIds){
 }
 
 export function validateAutonomousDocument(document,run,source){
-  object(document,['reply','delegation'],'autonomous brain document');const reply=text(document.reply,'reply',18000),d=document.delegation;
+  object(document,['reply','delegation'],'autonomous brain document');demand(typeof document.reply==='string'&&document.reply.trim(),'Invalid reply');const reply=document.reply,d=document.delegation;
   object(d,['goal','criteria','executionMode','agents','tasks'],'autonomous delegation');demand(['variants','collaborative'].includes(d.executionMode),'Unknown execution mode');
   const goal=text(d.goal,'goal',6000),criteria=text(d.criteria,'criteria',6000);
-  demand(Array.isArray(d.agents)&&d.agents.length>=1&&d.agents.length<=8,'Expected 1 to 8 named project agents');
+  demand(Array.isArray(d.agents)&&d.agents.length>=1,'Expected at least one named project agent');
   const agents=d.agents.map(a=>{object(a,['id','name','role','description','profileId'],'project agent');demand(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$/.test(a.id||'')&&a.id.toLowerCase()!=='cos','Invalid or reserved agent id');demand(run.eligibleProfiles.includes(a.profileId),'Agent selects an unauthorized Developer account');return {id:a.id,name:text(a.name,'agent name',80),role:text(a.role,'agent role',80),description:text(a.description,'agent description',1000),profileId:a.profileId};});
   demand(new Set(agents.map(a=>a.id)).size===agents.length&&new Set(agents.map(a=>a.name.toLowerCase())).size===agents.length,'Agent ids and names must be unique');
-  demand(Array.isArray(d.tasks)&&d.tasks.length>=1&&d.tasks.length<=8,'Expected 1 to 8 useful tasks');
+  demand(Array.isArray(d.tasks)&&d.tasks.length>=1,'Expected at least one useful task');
   const tasks=d.tasks.map(t=>{object(t,['id','title','description','profileId','agentId','dependsOn','allowedPaths','acceptance','output'],'autonomous task');const agent=agents.find(a=>a.id===t.agentId);demand(agent&&agent.profileId===t.profileId,'Task agent/account mismatch');object(t.output,['kind','path','projectFile','executable'],'output declaration');let output;
     if(t.output.kind==='windows-portable'){const projectFile=allowedPath(t.output.projectFile);demand(projectFile.endsWith('.csproj')&&source.names.includes(projectFile),'Output must name an actual snapshotted C# project');demand(typeof t.output.executable==='string'&&/^[a-zA-Z0-9._-]{1,100}\.exe$/i.test(t.output.executable),'Output executable must be a basename');output={kind:'windows-portable',projectFile,executable:t.output.executable};}
     else{demand(t.output.kind==='file','Unsupported output kind');output={kind:'file',path:allowedPath(t.output.path)};}

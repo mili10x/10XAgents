@@ -9,12 +9,21 @@ public class SiteFtpConfig
     public int Port { get; set; } = 21;
     public string? User { get; set; }
     public bool Secure { get; set; } = false;
+    // Null preserves the pre-selector behavior: Secure=true means explicit FTPS,
+    // otherwise FluentFTP auto-detects FTP/explicit FTPS.
+    public string? Protocol { get; set; }
+    public string? HostKeySha256 { get; set; }
+    public string? PrivateKeyPath { get; set; }
 
     // Transient password used only during write/transfer, never serialized to disk
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Password { get; set; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PrivateKeyPassphrase { get; set; }
+
     public bool HasCredential { get; set; }
+    public bool HasPrivateKeyPassphrase { get; set; }
 }
 
 public class SiteCpanelConfig
@@ -59,6 +68,9 @@ public class SiteWordPressConfig
 {
     public string? ApiUrl { get; set; }
     public string? Path { get; set; }
+    // Older site records also contain these fields; preserve them exactly.
+    public string? Url { get; set; }
+    public string? AdminUser { get; set; }
 }
 
 public class SiteProfile

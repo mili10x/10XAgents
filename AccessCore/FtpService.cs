@@ -45,6 +45,12 @@ public static class FtpService
 {
     private const int TimeoutMs = 25000;
 
+    private static bool IsSftp(string siteId)
+    {
+        var config = SiteManager.GetSite(siteId)?.Ftp;
+        return config != null && TransferProtocol.Resolve(config) == TransferProtocol.Sftp;
+    }
+
     private static (bool success, string message, SiteProfile? site) ResolveSite(string siteId)
     {
         var site = SiteManager.GetResolvedSite(siteId);
@@ -68,7 +74,9 @@ public static class FtpService
 
     private static AsyncFtpClient CreateClient(SiteFtpConfig ftp)
     {
-        int port = ftp.Port > 0 ? ftp.Port : 21;
+        var direct = DirectAccessNetwork.SelectAdapter();
+        string protocol = TransferProtocol.Resolve(ftp);
+        int port = ftp.Port > 0 ? ftp.Port : TransferProtocol.DefaultPort(protocol);
         var client = new AsyncFtpClient(ftp.Host, ftp.User, ftp.Password, port);
 
         // Professional-grade timeout and connection policies
@@ -76,14 +84,34 @@ public static class FtpService
         client.Config.DataConnectionConnectTimeout = TimeoutMs;
         client.Config.ReadTimeout = TimeoutMs;
         client.Config.DataConnectionType = FtpDataConnectionType.PASV;
+        client.Config.SocketLocalIp = direct.Address;
+        client.Config.InternetProtocolVersions = FtpIpVersion.IPv4;
 
-        // Auto-detect TLS/SSL or accept explicit TLS; certificate validation stays enabled.
-        client.Config.EncryptionMode = ftp.Secure ? FtpEncryptionMode.Explicit : FtpEncryptionMode.Auto;
+        client.Config.EncryptionMode = protocol switch
+        {
+            TransferProtocol.Ftp => FtpEncryptionMode.None,
+            TransferProtocol.FtpsExplicit => FtpEncryptionMode.Explicit,
+            TransferProtocol.FtpsImplicit => FtpEncryptionMode.Implicit,
+            _ => FtpEncryptionMode.Auto
+        };
+        client.Config.DataConnectionEncryption = protocol != TransferProtocol.Ftp;
         client.Config.ValidateAnyCertificate = false;
-        client.Config.SslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13 | SslProtocols.None;
+        client.Config.SslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13;
         client.Encoding = Encoding.UTF8;
 
         return client;
+    }
+
+    private static async Task<string> ConnectClientAsync(AsyncFtpClient client, SiteFtpConfig ftp, CancellationToken token)
+    {
+        string protocol = TransferProtocol.Resolve(ftp);
+        if (protocol == TransferProtocol.Auto)
+        {
+            var profile = await client.AutoConnect(token);
+            return profile?.Protocols.ToString() ?? client.Config.EncryptionMode.ToString();
+        }
+        await client.Connect(token);
+        return TransferProtocol.Display(protocol);
     }
 
     public static string NormalizeRemotePath(string? remotePath, string? siteDefaultRemote = null)
@@ -113,6 +141,7 @@ public static class FtpService
     /// </summary>
     public static async Task<(bool success, string message, FtpDiagnosticInfo? diag)> TestConnectionAsync(string siteId)
     {
+        if (IsSftp(siteId)) return await SftpService.TestConnectionAsync(siteId);
         var (ok, msg, site) = ResolveSite(siteId);
         if (!ok) return (false, msg, null);
 
@@ -122,7 +151,7 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs);
-            var profile = await client.AutoConnect(cts.Token);
+            var encryption = await ConnectClientAsync(client, site.Ftp!, cts.Token);
             sw.Stop();
 
             string rootPath = NormalizeRemotePath(null, site.RemotePath);
@@ -131,8 +160,8 @@ public static class FtpService
             var diag = new FtpDiagnosticInfo
             {
                 Host = site.Ftp!.Host!,
-                Port = site.Ftp.Port > 0 ? site.Ftp.Port : 21,
-                Encryption = profile?.Protocols.ToString() ?? client.Config.EncryptionMode.ToString(),
+                Port = site.Ftp.Port > 0 ? site.Ftp.Port : TransferProtocol.DefaultPort(TransferProtocol.Resolve(site.Ftp)),
+                Encryption = encryption,
                 Encoding = client.Encoding?.EncodingName ?? "UTF-8",
                 SystemType = client.SystemType.ToString(),
                 ServerType = client.ServerType.ToString(),
@@ -155,6 +184,11 @@ public static class FtpService
             ActivityLogger.Log("error", "خطای مهلت زمانی (Timeout) در اتصال به سرور FTP.", siteId);
             return (false, $"پاسخی از سرور {site.Ftp!.Host}:{site.Ftp.Port} در زمان {TimeoutMs / 1000} ثانیه دریافت نشد (Timeout). پورت یا فایروال را بررسی کنید.", null);
         }
+        catch (OperationCanceledException)
+        {
+            ActivityLogger.Log("error", "مهلت اتصال " + TransferProtocol.Display(TransferProtocol.Resolve(site.Ftp!)) + " پایان یافت.", siteId);
+            return (false, $"{TransferProtocol.Display(TransferProtocol.Resolve(site.Ftp!))} از {site.Ftp!.Host}:{site.Ftp.Port} در {TimeoutMs / 1000} ثانیه پاسخ نگرفت.", null);
+        }
         catch (Exception ex)
         {
             ActivityLogger.Log("error", "خطا در اتصال FTP: " + ex.Message, siteId);
@@ -167,6 +201,7 @@ public static class FtpService
     /// </summary>
     public static async Task<(bool success, string message, List<FtpItem>? items)> ListDirectoryAsync(string siteId, string remoteDir = "")
     {
+        if (IsSftp(siteId)) return await SftpService.ListDirectoryAsync(siteId, remoteDir);
         var (ok, msg, site) = ResolveSite(siteId);
         if (!ok) return (false, msg, null);
 
@@ -174,7 +209,7 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs);
-            await client.AutoConnect(cts.Token);
+            await ConnectClientAsync(client, site.Ftp!, cts.Token);
 
             string targetPath = NormalizeRemotePath(remoteDir, site.RemotePath);
             var list = await client.GetListing(targetPath, FtpListOption.Auto, cts.Token);
@@ -207,6 +242,7 @@ public static class FtpService
     /// </summary>
     public static async Task<(bool success, string message, string? content, long size)> ReadFileAsync(string siteId, string remoteFilePath, int maxBytes = 1048576)
     {
+        if (IsSftp(siteId)) return await SftpService.ReadFileAsync(siteId, remoteFilePath, maxBytes);
         var (ok, msg, site) = ResolveSite(siteId);
         if (!ok) return (false, msg, null, 0);
 
@@ -214,7 +250,7 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs);
-            await client.AutoConnect(cts.Token);
+            await ConnectClientAsync(client, site.Ftp!, cts.Token);
 
             string targetPath = NormalizeRemotePath(remoteFilePath);
             bool exists = await client.FileExists(targetPath, cts.Token);
@@ -255,6 +291,7 @@ public static class FtpService
     /// </summary>
     public static async Task<(bool success, string message)> WriteFileAsync(string siteId, string remoteFilePath, string content)
     {
+        if (IsSftp(siteId)) return await SftpService.WriteFileAsync(siteId, remoteFilePath, content);
         var (ok, msg, site) = ResolveSite(siteId);
         if (!ok) return (false, msg);
 
@@ -262,7 +299,7 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs * 2);
-            await client.AutoConnect(cts.Token);
+            await ConnectClientAsync(client, site.Ftp!, cts.Token);
 
             string targetPath = NormalizeRemotePath(remoteFilePath);
             byte[] bytes = Encoding.UTF8.GetBytes(content);
@@ -290,6 +327,7 @@ public static class FtpService
     /// </summary>
     public static async Task<(bool success, string message)> UploadFileAsync(string siteId, string localFilePath, string remoteRelativePath)
     {
+        if (IsSftp(siteId)) return await SftpService.UploadFileAsync(siteId, localFilePath, remoteRelativePath);
         var (ok, msg, site) = ResolveSite(siteId);
         if (!ok) return (false, msg);
 
@@ -302,7 +340,7 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs * 4); // allow longer time for large uploads
-            await client.AutoConnect(cts.Token);
+            await ConnectClientAsync(client, site.Ftp!, cts.Token);
 
             string targetPath = NormalizeRemotePath(remoteRelativePath);
             if (targetPath.EndsWith("/"))
@@ -332,6 +370,7 @@ public static class FtpService
     /// </summary>
     public static async Task<(bool success, string message, FtpDownloadResult? download)> DownloadFileAsync(string siteId, string remoteFilePath, string? targetLocalPath = null)
     {
+        if (IsSftp(siteId)) return await SftpService.DownloadFileAsync(siteId, remoteFilePath, targetLocalPath);
         var (ok, msg, site) = ResolveSite(siteId);
         if (!ok) return (false, msg, null);
 
@@ -339,7 +378,7 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs * 4);
-            await client.AutoConnect(cts.Token);
+            await ConnectClientAsync(client, site.Ftp!, cts.Token);
 
             string targetRemote = NormalizeRemotePath(remoteFilePath);
 
@@ -348,7 +387,7 @@ public static class FtpService
             {
                 string downloadsDir = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                    "Downloads", "10xAccess");
+                    "Downloads", "10XAgents");
                 Directory.CreateDirectory(downloadsDir);
                 string fileName = Path.GetFileName(targetRemote);
                 destPath = Path.Combine(downloadsDir, fileName);
@@ -394,6 +433,7 @@ public static class FtpService
     /// </summary>
     public static async Task<(bool success, string message)> DeleteAsync(string siteId, string remotePath, bool isDirectory = false)
     {
+        if (IsSftp(siteId)) return await SftpService.DeleteAsync(siteId, remotePath, isDirectory);
         var (ok, msg, site) = ResolveSite(siteId);
         if (!ok) return (false, msg);
 
@@ -401,7 +441,7 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs);
-            await client.AutoConnect(cts.Token);
+            await ConnectClientAsync(client, site.Ftp!, cts.Token);
 
             string targetPath = NormalizeRemotePath(remotePath);
             if (isDirectory)
@@ -429,6 +469,7 @@ public static class FtpService
     /// </summary>
     public static async Task<(bool success, string message)> CreateDirectoryAsync(string siteId, string remoteDir)
     {
+        if (IsSftp(siteId)) return await SftpService.CreateDirectoryAsync(siteId, remoteDir);
         var (ok, msg, site) = ResolveSite(siteId);
         if (!ok) return (false, msg);
 
@@ -436,7 +477,7 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs);
-            await client.AutoConnect(cts.Token);
+            await ConnectClientAsync(client, site.Ftp!, cts.Token);
 
             string targetPath = NormalizeRemotePath(remoteDir);
             bool created = await client.CreateDirectory(targetPath, cts.Token);
