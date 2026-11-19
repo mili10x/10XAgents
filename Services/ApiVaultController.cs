@@ -135,6 +135,8 @@ public static class ApiVaultController
             var request = Request(HttpMethod.Post, "chat/completions", storedKey, connection.BaseUrl);
             request.Content = new StringContent(body.ToString(Formatting.None), Encoding.UTF8, "application/json");
             var response = await SendAsync(request);
+            if (payload.Value<bool?>("verifyModel") == true && response.Value<string>("model") != modelId)
+                throw new InvalidDataException("The hosting task provider did not confirm the exact approved model.");
             var answer = response["choices"]?.FirstOrDefault()?["message"]?["content"]?.ToString() ?? "";
             var message = response["choices"]?.FirstOrDefault()?["message"];
             if (string.IsNullOrWhiteSpace(answer) && !(message?["tool_calls"] is JArray calls && calls.Count > 0))

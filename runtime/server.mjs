@@ -95,6 +95,10 @@ export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,
           if(action==='output_api_delete'&&conversations.state){for(const c of conversations.state.conversations)for(const message of c.messages)if(message.apiTasks)message.apiTasks=message.apiTasks.map(t=>t.id===input.taskId?data:t);conversations.save();}
           return send(200,{ok:true,data});
         }
+        if(['access_save_site','access_delete_site','access_save_credential','access_merge_missing'].includes(action)&&conversations.changeAccessSettings){
+          const data=await conversations.changeAccessSettings(action!=='access_merge_missing'&&typeof input.siteId==='string'?input.siteId:null,()=>access.action(input));
+          return send(200,{ok:true,data});
+        }
         const data=action.startsWith('conversation_')?await conversations.action(input):action.startsWith('account_')?await accounts.action(input):action.startsWith('access_')?await access.action(input):action.startsWith('api_')?await apiAction(input):await runtime.action(input);return send(200,{ok:true,data});
       }
       if(req.method!=='GET')return send(405,{ok:false,error:'Method not allowed'});
@@ -131,7 +135,7 @@ export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,
   const boundPort=server.address().port;authority=`127.0.0.1:${boundPort}`;origin='http://'+authority;
   const launch={url:origin+'/?key='+launchKey,port:boundPort,pid:process.pid};
   if(launchFile)try{atomic(launchFile,launch);}catch(e){await new Promise(r=>server.close(r));await runtime.close();throw e;}
-  return {server,runtime,conversations,autonomous,media,accounts,launch,origin,async close(){if(closing)return;closing=true;server.closeIdleConnections();const httpClose=new Promise(resolve=>server.close(resolve));await accounts.close();await autonomous?.close();await conversations.close();await runtime.close();server.closeAllConnections();await httpClose;if(launchFile)try{const value=JSON.parse(fs.readFileSync(launchFile,'utf8'));if(value.pid===process.pid&&value.url===launch.url)fs.unlinkSync(launchFile);}catch{}}};
+  return {server,runtime,conversations,autonomous,media,accounts,launch,origin,async close(){if(closing)return;closing=true;conversations.taskAccess?.clear();server.closeIdleConnections();const httpClose=new Promise(resolve=>server.close(resolve));await accounts.close();await autonomous?.close();await conversations.close();await runtime.close();server.closeAllConnections();await httpClose;if(launchFile)try{const value=JSON.parse(fs.readFileSync(launchFile,'utf8'));if(value.pid===process.pid&&value.url===launch.url)fs.unlinkSync(launchFile);}catch{}}};
 }
 
 async function main() {

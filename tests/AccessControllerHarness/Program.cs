@@ -5,6 +5,38 @@ using TenXMultiSpace.Services;
 using System.Net;
 using System.Net.Sockets;
 
+if (args.SequenceEqual(new[] {"--task-metadata"}))
+{
+    var site = new SiteProfile { Domain = "fixture.invalid", Database = new SiteDatabaseConfig { Name = "fixture_db", User = "fixture_user" } };
+    var calls = new List<string>();
+    Task<JsonDocument> Uapi(string module, string function, Dictionary<string,string> parameters)
+    {
+        calls.Add(module + "." + function);
+        object expected = function switch {
+            "list_domains" when parameters.Count == 0 => new { status=1, data=new { main_domain="other.invalid", sub_domains=new[] {"fixture.invalid"}, token="fixture-secret" } },
+            "list_databases" when parameters.Count == 0 => new { result=new { status=1, data=new[] {new {database="other_db", disk_usage=32, secret="fixture-secret"},new {database="fixture_db", disk_usage=16, secret="fixture-secret"}} } },
+            "get_privileges_on_database" when parameters.Count==2 && parameters["database"]=="fixture_db" && parameters["user"]=="fixture_user" =>
+                new {status=1,data=new[] {"SELECT"},secret="fixture-secret"},
+            _ => throw new Exception("Unexpected UAPI dispatch.")
+        };
+        return Task.FromResult(JsonDocument.Parse(JsonSerializer.Serialize(expected)));
+    }
+    foreach (string op in new[] {"cpanel.domain", "database.schema", "database.privileges"})
+    {
+        var data = JObject.FromObject(await SiteMetadata.ReadAsync(site,op,Uapi));
+        if (data.ToString().Contains("fixture-secret") || data.ToString().Contains("other")) throw new Exception("Unexpected hosting metadata.");
+        if (op=="cpanel.domain" && (string?)data["type"]!="sub_domains" ||
+            op=="database.schema" && (long?)data["diskBytes"]!=16 ||
+            op=="database.privileges" && (string?)data["privileges"]?[0]!="SELECT") throw new Exception("Missing fixture metadata.");
+    }
+    try {await SiteMetadata.ReadAsync(site,"Mysql.set_privileges_on_database",Uapi);throw new Exception("Unsupported action accepted.");} catch (InvalidDataException) {}
+    site.Database = null;
+    try {await SiteMetadata.ReadAsync(site,"database.schema",Uapi);throw new Exception("Unconfigured database accepted.");} catch (InvalidDataException) {}
+    if (!calls.SequenceEqual(new[] {"DomainInfo.list_domains","Mysql.list_databases","Mysql.get_privileges_on_database"})) throw new Exception("Unexpected call count.");
+    Console.WriteLine("PASS: native task metadata projected the selected site, schema and privileges; unsupported and unconfigured reads made zero calls.");
+    return;
+}
+
 if(args.Length==3 && args[0]=="--diagnose-cpanel")
 {
     SiteManager.Configure(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"10XAgents"));

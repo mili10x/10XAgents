@@ -50,6 +50,13 @@ export class AccessClient {
     if(!this.nativeBridge)throw new AccessError('هستهٔ دسترسی ویندوز در این اجرا فعال نیست.',503);
     return this.nativeBridge.call(action,payload);
   }
+  async taskMetadata(id,operation){
+    if(!['cpanel.domain','database.schema','database.privileges'].includes(operation))throw new AccessError('Unsupported metadata operation.',403);
+    const result=await this.call('access_site_metadata',{siteId:siteId(id),operation});
+    backend(result);
+    if(result?.success!==true||!result.metadata)throw new AccessError('Hosting metadata unavailable.');
+    return result.metadata;
+  }
   async listSites(){
     const result=await this.call('access_sites');
     if(!Array.isArray(result?.sites))throw new AccessError('فهرست سایت‌ها معتبر نبود.');

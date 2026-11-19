@@ -232,7 +232,7 @@ public static class FtpService
         }
         catch (Exception ex)
         {
-            ActivityLogger.Log("error", $"خطا در لیست کردن مسیر '{remoteDir}': {ex.Message}", siteId);
+            ActivityLogger.Log("error", $"خطا در فهرست FTP ({ex.GetType().Name}).", siteId);
             return (false, "خطا در دریافت لیست پوشه: " + ex.Message, null);
         }
     }
@@ -276,12 +276,12 @@ public static class FtpService
             }
 
             string text = Encoding.UTF8.GetString(bytes);
-            ActivityLogger.Log("info", $"فایل {Path.GetFileName(targetPath)} ({bytes.Length} بایت) از سرور خوانده شد.", siteId);
+            ActivityLogger.Log("info", $"فایل FTP ({bytes.Length} بایت) از سرور خوانده شد.", siteId);
             return (true, "فایل با موفقیت خوانده شد.", text, bytes.Length);
         }
         catch (Exception ex)
         {
-            ActivityLogger.Log("error", $"خطا در خواندن فایل {remoteFilePath}: {ex.Message}", siteId);
+            ActivityLogger.Log("error", $"خطا در خواندن فایل FTP ({ex.GetType().Name}).", siteId);
             return (false, "خطا در خواندن فایل: " + ex.Message, null, 0);
         }
     }

@@ -14,7 +14,7 @@ namespace TenXMultiSpace.Services;
 // Site summaries deliberately contain no password or token values.
 public static class AccessController
 {
-    private static object Backend() => new {owner="10XAgents",mode="in_process",version=typeof(AccessController).Assembly.GetName().Version?.ToString(),pid=Environment.ProcessId,registry=SiteManager.ConfigFilePath,credentialPrefix="10XAgents:",capabilities=new[]{"sites","site","test","list","read","write","upload","download","mkdir","copy","move","delete","activity","cpanel-uapi"}};
+    private static object Backend() => new {owner="10XAgents",mode="in_process",version=typeof(AccessController).Assembly.GetName().Version?.ToString(),pid=Environment.ProcessId,registry=SiteManager.ConfigFilePath,credentialPrefix="10XAgents:",capabilities=new[]{"sites","site","test","list","read","write","upload","download","mkdir","copy","move","delete","activity","cpanel-uapi","site-metadata"}};
     private static string Required(JObject payload, string name) =>
         payload[name]?.ToString() ?? throw new InvalidDataException("فیلد لازم موجود نیست.");
 
@@ -122,6 +122,19 @@ public static class AccessController
                 return new {success=ok,message,backend=Backend()};
             }
             throw new InvalidDataException("نوع اتصال معتبر نیست.");
+        }
+        if (action=="access_site_metadata")
+        {
+            if (payload.Properties().Any(p => p.Name != "operation" && p.Name != "siteId")) throw new InvalidDataException("Unexpected metadata argument.");
+            var site = SiteManager.GetSite(id) ?? throw new InvalidDataException("Unknown site.");
+            if (!Uri.TryCreate(site.Cpanel?.Url, UriKind.Absolute, out var endpoint) || endpoint.Scheme != "https" || endpoint.UserInfo.Length > 0 || endpoint.Query.Length > 0 || endpoint.Fragment.Length > 0)
+                throw new InvalidDataException("The site requires a configured HTTPS cPanel endpoint.");
+            var metadata = await SiteMetadata.ReadAsync(site, Required(payload, "operation"), async (module, function, parameters) =>
+            {
+                var (ok, _, document) = await CpanelService.CallUapiAsync(id, module, function, parameters);
+                return ok && document != null ? document : throw new InvalidDataException("Hosting metadata unavailable.");
+            });
+            return new {success=true,backend=Backend(),metadata};
         }
         if (action=="access_cpanel_call")
         {

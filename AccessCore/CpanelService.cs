@@ -69,16 +69,19 @@ public static class CpanelService
 
         try
         {
-            var response = await _httpClient.SendAsync(request);
+            using var response = await _httpClient.SendAsync(request);
             string responseContent = await response.Content.ReadAsStringAsync();
 
             var doc = JsonDocument.Parse(responseContent);
-            if (doc.RootElement.TryGetProperty("status", out var statusEl) && statusEl.GetInt32() == 1)
+            var envelope = doc.RootElement;
+            if (!envelope.TryGetProperty("status", out _) && envelope.TryGetProperty("result", out var nested)) envelope = nested;
+            if (response.IsSuccessStatusCode && envelope.ValueKind == JsonValueKind.Object && envelope.TryGetProperty("status", out var statusEl) && statusEl.ValueKind == JsonValueKind.Number && statusEl.TryGetInt32(out int status) && status == 1)
             {
                 return (true, "درخواست cPanel UAPI با موفقیت اجرا شد.", doc);
             }
             else
             {
+                doc.Dispose();
                 return (false, $"درخواست cPanel پذیرفته نشد (HTTP {(int)response.StatusCode}).", null);
             }
         }

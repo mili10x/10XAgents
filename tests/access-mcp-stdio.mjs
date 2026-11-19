@@ -12,7 +12,7 @@ import {startServer} from '../runtime/server.mjs';
 test('stdio adapter reaches the authenticated 10XAgents host and guards mutations',async()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'tenx-access-mcp-')), calls=[];
   const core=new Orchestrator({dataRoot:root,engine:{listAccounts:()=>[],close:async()=>{}},refreshInterval:0});
-  const backend={owner:'10XAgents',mode:'in_process',version:'fixture',pid:123};
+  const backend={owner:'10XAgents',mode:'in_process',version:'fixture',pid:process.pid};
   const accessClient={async listSites(){return {backend,sites:[{id:'fixture',name:'Fixture'}]};},async action(input){calls.push(input);return {success:true,message:'fixture success',backend};}};
   let app,child;
   try{

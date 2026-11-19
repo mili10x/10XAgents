@@ -878,6 +878,7 @@
     const captureAvailable = !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder && (window.AudioContext || window.webkitAudioContext));
     const loading = allChatModelsLoading, errors = state.accounts.map(a => ({ account: a, catalog: modelsByAccount.get(a.id) })).filter(x => x.catalog?.error);
     const nativeChat = account(chatSelection.profileId)?.provider === 'antigravity';
+    const activeGrant = busy && arr(c?.messages).at(-1)?.accessGrant;
     const activeAcc = account(chatSelection.profileId);
     const activeAccountDisplayName = activeAcc ? (activeAcc.name || activeAcc.id) : 'انتخاب حساب';
     const activeCatalog = modelsByAccount.get(chatSelection.profileId);
@@ -908,6 +909,8 @@
             ${btn('گفتگوها', 'chat-list-toggle', 'chat', 'small chat-list-trigger', false, `aria-expanded="${chatListOpen}" aria-controls="conversation-list-panel"`)}
             ${!group && configurationChanged(c) ? btn('ذخیره تنظیمات', 'chat-save', 'check', 'small', busy || chatSending || !current()) : ''}
             ${group ? btn('اعضا', 'chat-group-edit', 'agents', 'small', busy || chatSending) : ''}
+            ${!group && !nativeChat && chatSelection.projectId && !busy ? btn('ارسال با مجوز سایت','chat-access-scope','lock','small',chatSending||draft.unknown) : ''}
+            ${activeGrant && !activeGrant.revokedAt && activeGrant.expiresAt>Date.now() ? btn('لغو مجوز سایت','chat-access-revoke','close','small danger',false,`data-grant-id="${esc(activeGrant.id)}" data-request-id="${esc(activeGrant.requestId)}"`) : ''}
             ${busy ? btn('توقف', 'chat-stop', 'close', 'small danger', chatSending || !current()) : ''}
           </div>
         </header>
@@ -1016,9 +1019,11 @@
     return `<div class="message-attachment">${a.kind==='image'?`<a href="${esc(url)}" target="_blank" rel="noreferrer"><img src="${esc(url)}" alt="${esc(a.name)}" loading="lazy"></a>`:a.kind==='audio'?`<audio controls preload="metadata" src="${esc(url)}" aria-label="${esc(a.name)}"></audio>`:`<a class="file-link" href="${esc(url)}" target="_blank" rel="noreferrer">${ico('doc')}${esc(a.name)}</a>`}<small>${esc(a.name)} · ${n(Math.ceil((a.size||0)/1024))} KB</small>${a.transcript?`<details><summary>رونویسی ثبت‌شده</summary><p>${esc(a.transcript)}</p></details>`:''}</div>`;
   }
   function accessActivity(message){
-    if(!arr(message.accessActivity).length)return '';
+    const grant=message.accessGrant;
+    const summary=grant?`<p class="source-note">مجوز این کار · ${esc(grant.siteId)} · ${esc(grant.operations.join('، '))} · ${grant.revokedAt?'لغوشده':message.status!=='running'?'کار پایان یافته':grant.expiresAt<=Date.now()?'منقضی شده':'تا '+date(new Date(grant.expiresAt).toISOString())}</p>`:'';
+    if(!arr(message.accessActivity).length)return summary;
     const labels={tenx_access_sites:'فهرست سایت‌ها',tenx_access_test:'بررسی اتصال',tenx_access_list:'فهرست فایل‌ها'};
-    return `<details class="message-access-activity" open><summary>فعالیت دسترسی‌ها · هستهٔ داخلی</summary>${message.accessActivity.map(e=>`<p class="${e.success===false?'error':'source-note'}"><strong>${esc(labels[e.tool]||'دسترسی')}</strong> ${esc(e.siteId||'')} · ${e.status==='running'?'در حال بررسی…':esc(e.message)} ${Number.isInteger(e.count)?' · '+n(e.count)+' مورد':''}</p>`).join('')}</details>`;
+    return summary+`<details class="message-access-activity" open><summary>فعالیت دسترسی‌ها · هستهٔ داخلی</summary>${message.accessActivity.map(e=>`<p class="${e.success===false?'error':'source-note'}"><strong>${esc(e.operation||labels[e.tool]||'دسترسی')}</strong> ${esc(e.siteId||'')} · ${e.status==='running'?'در حال بررسی…':esc(e.grantId?(e.status==='unknown_delivery'?'نتیجه نامشخص':e.success?'موفق':'رد یا ناموفق'):e.message)} ${e.grantId?esc((e.roleId||'هماهنگ‌کننده')+' · '+e.profileId+' · '+e.agentId):''} ${Number.isInteger(e.count)?' · '+n(e.count)+' مورد':''}</p>`).join('')}</details>`;
   }
   function conversationMessages(c) {
     if(!c || !arr(c?.messages).length){
@@ -1091,7 +1096,7 @@
     if(pref.view==='conversations')render();await loadAllChatModels();
   }
   async function selectConversation(id) {archiveInChat=false;stopRecording(false);const linked=state.conversations.find(c=>c.id===id)?.projectId;if(linked&&!pref.openFolders.includes(linked))pref.openFolders.push(linked);pref.foldersInitialized=true;pref.conversationId=id;pref.view='conversations';pref.contextExpandedChats=[];savePref();chatError='';render();await openChat(id);}
-  function clearDraft(draft) {draft.files.forEach(f=>{if(f.preview)URL.revokeObjectURL(f.preview);});Object.assign(draft,{text:'',files:[],requestId:null,unknown:false});}
+  function clearDraft(draft) {draft.files.forEach(f=>{if(f.preview)URL.revokeObjectURL(f.preview);});Object.assign(draft,{text:'',files:[],requestId:null,unknown:false,reviewScope:false});}
   function addFiles(files,key=chatKey()) {
     const d=chatDrafts.get(key)||{text:'',files:[],error:'',requestId:null,unknown:false};chatDrafts.set(key,d);d.error='';if(!d.unknown)d.requestId=null;
     for(const file of files){if(d.files.length>=attachmentLimit()){d.error=`حداکثر ${n(attachmentLimit())} پیوست مجاز است.`;break;}if(!file.size){d.error='فایل خالی قابل ارسال نیست.';continue;}if(file.size>(Number(state.conversationCapabilities.maxAttachmentBytes)||8388608)){d.error='اندازهٔ هر پیوست باید حداکثر ۸ MiB باشد.';continue;}
@@ -1115,13 +1120,16 @@
     const oldKey=chatKey(),oldDraft=chatDraft();pref.conversationId=data.id;if(data.projectId&&!pref.openFolders.includes(data.projectId)){pref.openFolders.push(data.projectId);pref.foldersInitialized=true;}savePref();if(oldKey==='__new__'){chatDrafts.set(data.id,oldDraft);chatDrafts.delete('__new__');}
     conversationDetails.set(data.id,{data,at:Date.now()});chatError='';await refreshState(true);return data;
   }
-  async function sendChat() {
-    if(!canSendChat())return;let draft=chatDraft();chatSending=true;draft.error='';render();
+  async function sendChat(accessScope=null) {
+    if(!canSendChat())return;let draft=chatDraft();
+    if(draft.reviewScope && !accessScope){await openTaskScope();return;}
+    draft.reviewScope=!!accessScope;
+    chatSending=true;draft.error='';render();
     try{
       let c=chatConversation();if(!c||configurationChanged(c)){c=await saveConversation();draft=chatDraft();}
       const attachments=[];for(const f of draft.files)attachments.push(await uploadDraftFile(f));
       const requestId=draft.requestId||crypto.randomUUID();draft.requestId=requestId;
-      const data=await requestAction('conversation_send',{conversationId:c.id,text:draft.text.trim(),attachmentIds:attachments.map(a=>a.id),requestId,...(c.kind==='group'?{preferredModels:Object.fromEntries(arr(c.roleIds).map(id=>state.roles.find(r=>r.id===id)?.profileId).filter(Boolean).filter(id=>pref.chatDefaultModels?.[id]).map(id=>[id,pref.chatDefaultModels[id]]))}:{})});
+      const data=await requestAction('conversation_send',{conversationId:c.id,text:draft.text.trim(),attachmentIds:attachments.map(a=>a.id),requestId,...(accessScope?{accessScope}:{}),...(c.kind==='group'?{preferredModels:Object.fromEntries(arr(c.roleIds).map(id=>state.roles.find(r=>r.id===id)?.profileId).filter(Boolean).filter(id=>pref.chatDefaultModels?.[id]).map(id=>[id,pref.chatDefaultModels[id]]))}:{})});
       if(data?.requestId!==requestId||data?.conversationId!==c.id)throw new Error('رسید ارسال با شناسهٔ درخواست تطبیق ندارد؛ دریافت باید بررسی شود.');
       clearDraft(draft);draft.error='';await readConversation(c.id,true);await refreshState(true);
     }catch(e){draft.error=e.message;if(draft.requestId&&(/پاسخ قطعی|رسید ارسال|Timeout|Network|Failed to fetch/.test(e.message)||e.name==='TimeoutError'||e.name==='AbortError')){draft.unknown=true;draft.error+=' وضعیت دریافت نامشخص است؛ تاریخچه را تازه بخوانید. ارسال دوباره خودکار انجام نمی‌شود.';}}
@@ -1161,7 +1169,60 @@
     else if(session.requesting||discard){recording=null;}
     if(pref.view==='conversations')render();
   }
+  async function openTaskScope() {
+    if(!canSendChat())throw new Error('ابتدا متن کار را وارد و یک مدل آماده انتخاب کنید.');
+    const context={projectId:chatSelection.projectId,profileId:chatSelection.profileId,model:chatSelection.model};
+    const draft=chatDraft(),text=draft.text;
+    const sites=await requestAction('conversation_access_options',{});
+    if(!sites.length)throw new Error('سایتی در هستهٔ دسترسی ثبت نشده است.');
+    const roles=state.roles.flatMap(role=>{
+      const selected=account(role.profileId);
+      if(role.enabled===false||!selected?.loggedIn)return [];
+      if(selected.provider==='codex'&&modelsByAccount.get(role.profileId)?.available)return [{...role,approvedModel:preferredChatModel(role.profileId)}];
+      if(selected.kind==='api'&&role.apiModel&&(!chatSelection.apiModel||role.apiModel===chatSelection.apiModel))return [{...role,approvedModel:role.apiModel}];
+      return [];
+    });
+    const checks=roles.map(role=>`<label class="group-contact"><input type="checkbox" name="role" value="${esc(role.id)}"><span>${esc(role.name)} · ${esc(accountName(role.profileId))} · ${esc(role.approvedModel)}</span></label>`).join('');
+    showModal('مجوز خواندن برای همین پیام',`<form id="task-access-form">
+      <p>${esc(project(context.projectId)?.name)} · ${esc(accountName(context.profileId))} · ${esc(context.model)}</p><p dir="auto">${esc(text)}</p>
+      <div class="field"><label for="grant-site">سایت</label><select id="grant-site" name="site">${sites.map(site=>`<option value="${esc(site.id)}">${esc(site.name)} · ${esc(site.domain||site.id)}</option>`).join('')}</select></div>
+      <div class="field"><label for="grant-dirs">پوشه‌های FTP برای فهرست‌خوانی، هر مسیر کامل در یک خط</label><textarea id="grant-dirs" name="directories" dir="ltr" aria-describedby="grant-root"></textarea><small id="grant-root"></small></div>
+      <div class="field"><label for="grant-files">فایل‌های FTP که اجازهٔ ارسال متن آن‌ها به عامل‌ها را می‌دهید، هر مسیر کامل در یک خط</label><textarea id="grant-files" name="files" dir="ltr"></textarea></div>
+      <label class="group-contact"><input type="checkbox" name="operation" value="cpanel.domain">اطلاعات دامنه در cPanel</label>
+      <label class="group-contact"><input type="checkbox" name="operation" value="database.schema">نام و اندازهٔ پایگاه دادهٔ سایت</label>
+      <label class="group-contact"><input type="checkbox" name="operation" value="database.privileges">مجوزهای کاربر ثبت‌شدهٔ پایگاه داده</label>
+      ${checks?`<fieldset><legend>زیرعامل‌های مجاز برای این پیام</legend>${checks}</fieldset>`:''}
+      <div class="field"><label for="grant-minutes">اعتبار (دقیقه)</label><input id="grant-minutes" type="number" name="minutes" min="1" max="480" value="30" required></div>${errorSlot()}</form>`,
+      btn('انصراف','close','close')+btn('تأیید محدوده و ارسال','chat-access-submit','check','primary'));
+    const form=modal.querySelector('#task-access-form');
+    const displayRoot=()=>{
+      const selected=sites.find(site=>site.id===form.elements.site.value);
+      const path='/'+(selected?.remotePath||'').split('/').filter(Boolean).join('/');
+      form.elements.directories.placeholder=path;
+      form.querySelector('#grant-root').textContent='ریشهٔ FTP این سایت · '+path;
+    };
+    displayRoot();form.elements.site.addEventListener('change',displayRoot);
+    form.onsubmit=event=>event.preventDefault();
+    form.submitScope=async()=>{
+      if(!form.reportValidity())return;
+      if(chatDraft()!==draft||draft.text!==text||Object.entries(context).some(([key,value])=>chatSelection[key]!==value))throw new Error('مشخصات کار تغییر کرده است. محدوده را دوباره باز کنید.');
+      const values=new FormData(form),paths=key=>values.get(key).split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+      const site=sites.find(s=>s.id===values.get('site')),directories=paths('directories'),files=paths('files');
+      const operations=[...(directories.length?['ftp.list']:[]),...(files.length?['ftp.read']:[]),...values.getAll('operation')];
+      if(!operations.length){form.querySelector('#form-error').textContent='دست‌کم یک عملیات یا مسیر را انتخاب کنید.';return;}
+      const delegates=roles.filter(role=>values.getAll('role').includes(role.id)).map(role=>({id:role.id,profileId:role.profileId,model:role.approvedModel}));
+      closeModal();
+      await sendChat({...context,siteId:site.id,revision:site.revision,operations,files,directories,delegates,minutes:Number(values.get('minutes'))});
+    };
+  }
   async function handleChatAction(action,el) {
+    if(action==='chat-access-scope'){await openTaskScope();return;}
+    if(action==='chat-access-submit'){await modal.querySelector('#task-access-form')?.submitScope();return;}
+    if(action==='chat-access-revoke'){
+      const c=chatConversation();
+      await requestAction('conversation_access_revoke',{conversationId:c.id,requestId:el.dataset.requestId,grantId:el.dataset.grantId});
+      await readConversation(c.id,true);render();return;
+    }
     if(action==='chat-list-toggle'){chatListOpen=!chatListOpen;render();return;}
     if(action==='chat-group-new'){chatListOpen=false;groupModal();return;}
     if(action==='chat-group-edit'){const c=chatConversation();if(c?.kind==='group')groupModal(c);return;}

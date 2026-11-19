@@ -7,6 +7,31 @@ export class CodexRpcError extends Error {
   constructor(message,{code=null,uncertain=false}={}){super(String(message).slice(0,2000));this.code=code;this.uncertain=uncertain;}
 }
 
+export async function scopedCodexOptions(connection,cwd) {
+  const {config}=await connection.rpc('config/read',{cwd,includeLayers:false});
+  if(!config||typeof config!=='object')throw new CodexRpcError('Cannot verify scoped Codex configuration.');
+  // Thread overrides replace entire transport records. A disabled entry still
+  // needs a valid transport definition, including for inherited HTTP servers.
+  const servers=Object.fromEntries(Object.keys(config.mcp_servers||{}).map(id=>[id,{enabled:false,command:'10xagents-disabled-for-scoped-task'}]));
+  return {selectedCapabilityRoots:[],config:{web_search:'disabled',features:{
+    apps:false,plugins:false,shell_tool:false,unified_exec:false,js_repl:false,multi_agent:false,
+    code_mode:false,goals:false,view_image:false,default_mode_request_user_input:false,image_generation:false
+  },mcp_servers:servers}};
+}
+
+export async function verifyScopedCodexThread(connection,threadId) {
+  let cursor=null;
+  const seen=new Set();
+  do{
+    if(seen.has(cursor))throw new CodexRpcError('Invalid MCP inventory cursor.');
+    seen.add(cursor);
+    const inventory=await connection.rpc('mcpServerStatus/list',{threadId,limit:100,...(cursor?{cursor}:{})});
+    if(!Array.isArray(inventory?.data)||inventory.data.some(server=>server.runtimeStatus!=='disabled'||Object.keys(server.tools||{}).length||server.resources?.length||server.resourceTemplates?.length))
+      throw new CodexRpcError('Scoped Codex thread has external MCP servers; dispatch blocked.');
+    cursor=inventory.nextCursor;
+  }while(cursor);
+}
+
 /** Owns only the app-server process it launches. No account login or auth copying. */
 export class CodexConnection extends EventEmitter {
   constructor({engine,profileId}) {
