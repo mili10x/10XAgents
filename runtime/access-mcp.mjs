@@ -6,6 +6,7 @@ import readline from 'node:readline';
 import {spawn} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
+import {RequestJournal,scope} from './request-trace.mjs';
 
 const specs={
   '10xaccess_list_projects':{action:'projects',description:'List registered projects with IDs, local roots and linked site IDs.',properties:{},required:[]},
@@ -26,7 +27,7 @@ const specs={
 export const tools=Object.entries(specs).map(([name,s])=>({name,description:s.description || `10XAgents internal access: ${name}. ${s.write?'Requires explicit current-request approval for the exact operation and confirm=true.':'Read-only.'}`,inputSchema:{type:'object',additionalProperties:false,properties:{...s.properties,...(s.write?{confirm:{type:'boolean',const:true}}:{})},required:[...s.required,...(s.write?['confirm']:[])]}}));
 
 export class AccessMcpClient {
-  constructor(root,{startHost=null}={}){this.root=path.resolve(root);this.startHost=startHost;this.starting=null;this.cached=null;}
+  constructor(root,{startHost=null}={}){this.root=path.resolve(root);this.startHost=startHost;this.starting=null;this.cached=null;this.journal=new RequestJournal(this.root);}
   async session(){
     try{return await this.discover();}
     catch(error){
@@ -95,13 +96,25 @@ export class AccessMcpClient {
   }
   async request(session,endpoint,body){
     const headers={Cookie:session.cookie};if(body){headers.Origin=session.origin;headers['Content-Type']='application/json';}
+    const trace=scope.getStore();if(trace)headers['X-Tenx-Request']=trace.id;
     let response;try{response=await fetch(session.origin+endpoint,{method:body?'POST':'GET',redirect:'error',headers,body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(180000)});}catch{this.cached=null;throw Error('10XAgents request failed.');}
     if(response.status===401||response.status===403)this.cached=null;
+    if(trace && response.headers.get('x-tenx-request')===trace.id){
+      for(const key of ['remoteMs','received','sent']){
+        const raw=response.headers.get('x-tenx-'+key);
+        if(raw!==null && /^\d+(?:\.\d+)?$/.test(raw))trace[key]=Number(raw);
+      }
+    }
     let data;try{data=await response.json();}catch{throw Error('10XAgents response was invalid.');}
     if(!response.ok||data.ok!==true)throw Error(String(data.error||'10XAgents operation failed').slice(0,1000));
     return data.data;
   }
   async call(name,args){
+    if(!scope.getStore() && Object.hasOwn(specs,name))
+      return this.journal.run(name.slice('10xaccess_'.length),args,null,()=>this.execute(name,args));
+    return this.execute(name,args);
+  }
+  async execute(name,args){
     const s=specs[name];if(!s||!args||typeof args!=='object'||Array.isArray(args))throw Error('Unsupported tool or arguments.');
     const allowed=new Set([...Object.keys(s.properties),...(s.write?['confirm']:[])]);
     if(Object.keys(args).some(k=>!allowed.has(k))||s.required.some(k=>args[k]===undefined)||(s.write&&args.confirm!==true))throw Error('Required fields or exact-operation confirmation are missing.');
@@ -151,9 +164,23 @@ async function main(){
     let msg;try{msg=JSON.parse(line);}catch{continue;}if(msg.id===undefined)continue;
     let result;
     try{
-      if(msg.method==='initialize')result={protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'10xagents-access',version:'1.1.0'}};
+      if(msg.method==='initialize'){client.journal.identify(msg.params?.clientInfo?.name);result={protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'10xagents-access',version:'1.2.0'}};}
       else if(msg.method==='tools/list')result={tools};
-      else if(msg.method==='tools/call'){const value=await client.call(msg.params?.name,msg.params?.arguments||{});result={content:[{type:'text',text:JSON.stringify(value)}],isError:value?.success===false};}
+      else if(msg.method==='tools/call'){
+        const tool=msg.params?.name,args=msg.params?.arguments||{};
+        let output;
+        await client.journal.run(Object.hasOwn(specs,tool)?tool.slice('10xaccess_'.length):'',args,msg.params?._meta,async()=>{
+          const trace=scope.getStore();
+          if(trace)trace.rpcIn=Buffer.byteLength(line);
+          try{const value=await client.call(tool,args);result={content:[{type:'text',text:JSON.stringify(value)}],isError:value?.success===false};}
+          catch(e){result={content:[{type:'text',text:String(e.message||'Access operation failed')}],isError:true};}
+          output=JSON.stringify({jsonrpc:'2.0',id:msg.id,result})+'\n';
+          if(trace)trace.rpcOut=Buffer.byteLength(output)-1;
+          return result;
+        });
+        process.stdout.write(output);
+        continue;
+      }
       else {process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:msg.id,error:{code:-32601,message:'Method not found'}})+'\n');continue;}
     }catch(e){result={content:[{type:'text',text:String(e.message||'Access operation failed')}],isError:true};}
     process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:msg.id,result})+'\n');

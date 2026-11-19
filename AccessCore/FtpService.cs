@@ -151,11 +151,11 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs);
-            var encryption = await ConnectClientAsync(client, site.Ftp!, cts.Token);
+            var encryption = await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
             sw.Stop();
 
             string rootPath = NormalizeRemotePath(null, site.RemotePath);
-            var items = await client.GetListing(rootPath, FtpListOption.Auto, cts.Token);
+            var items = await TransferMeasurement.Remote(() => client.GetListing(rootPath, FtpListOption.Auto, cts.Token));
 
             var diag = new FtpDiagnosticInfo
             {
@@ -169,7 +169,7 @@ public static class FtpService
                 RoundtripMs = sw.ElapsedMilliseconds
             };
 
-            await client.Disconnect();
+            await TransferMeasurement.Remote(() => client.Disconnect());
 
             ActivityLogger.Log("success", $"تست اتصال FTP با موفقیت انجام شد ({diag.Encryption}، {diag.ItemCount} فایل/پوشه، زمان: {diag.RoundtripMs}ms).", siteId);
             return (true, $"اتصال با موفقیت برقرار شد. رمزنگاری: {diag.Encryption} | تعداد آیتم‌ها: {diag.ItemCount}", diag);
@@ -209,11 +209,11 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs);
-            await ConnectClientAsync(client, site.Ftp!, cts.Token);
+            await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
 
             string targetPath = NormalizeRemotePath(remoteDir, site.RemotePath);
-            var list = await client.GetListing(targetPath, FtpListOption.Auto, cts.Token);
-            await client.Disconnect();
+            var list = await TransferMeasurement.Remote(() => client.GetListing(targetPath, FtpListOption.Auto, cts.Token));
+            await TransferMeasurement.Remote(() => client.Disconnect());
 
             var result = list.Select(item => new FtpItem
             {
@@ -250,25 +250,26 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs);
-            await ConnectClientAsync(client, site.Ftp!, cts.Token);
+            await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
 
             string targetPath = NormalizeRemotePath(remoteFilePath);
-            bool exists = await client.FileExists(targetPath, cts.Token);
+            bool exists = await TransferMeasurement.Remote(() => client.FileExists(targetPath, cts.Token));
             if (!exists)
             {
-                await client.Disconnect();
+                await TransferMeasurement.Remote(() => client.Disconnect());
                 return (false, $"فایل «{targetPath}» روی سرور یافت نشد.", null, 0);
             }
 
-            long size = await client.GetFileSize(targetPath, -1, cts.Token);
+            long size = await TransferMeasurement.Remote(() => client.GetFileSize(targetPath, -1, cts.Token));
             if (size > maxBytes)
             {
-                await client.Disconnect();
+                await TransferMeasurement.Remote(() => client.Disconnect());
                 return (false, $"حجم فایل ({size / 1024} KB) از حداکثر مجاز برای نمایش متنی ({maxBytes / 1024} KB) بیشتر است. لطفاً فایل را دانلود کنید.", null, size);
             }
 
-            byte[]? bytes = await client.DownloadBytes(targetPath, token: cts.Token);
-            await client.Disconnect();
+            byte[]? bytes = await TransferMeasurement.Remote(() => client.DownloadBytes(targetPath, token: cts.Token));
+            if (bytes != null) TransferMeasurement.Received(bytes.LongLength);
+            await TransferMeasurement.Remote(() => client.Disconnect());
 
             if (bytes == null)
             {
@@ -299,13 +300,14 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs * 2);
-            await ConnectClientAsync(client, site.Ftp!, cts.Token);
+            await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
 
             string targetPath = NormalizeRemotePath(remoteFilePath);
             byte[] bytes = Encoding.UTF8.GetBytes(content);
 
-            var status = await client.UploadBytes(bytes, targetPath, FtpRemoteExists.Overwrite, true, token: cts.Token);
-            await client.Disconnect();
+            var status = await TransferMeasurement.Remote(() => client.UploadBytes(bytes, targetPath, FtpRemoteExists.Overwrite, true, token: cts.Token));
+            if (status == FtpStatus.Success) TransferMeasurement.Sent(bytes.LongLength);
+            await TransferMeasurement.Remote(() => client.Disconnect());
 
             bool success = status == FtpStatus.Success;
             if (success)
@@ -340,7 +342,7 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs * 4); // allow longer time for large uploads
-            await ConnectClientAsync(client, site.Ftp!, cts.Token);
+            await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
 
             string targetPath = NormalizeRemotePath(remoteRelativePath);
             if (targetPath.EndsWith("/"))
@@ -348,8 +350,10 @@ public static class FtpService
                 targetPath += Path.GetFileName(localFilePath);
             }
 
-            var status = await client.UploadFile(localFilePath, targetPath, FtpRemoteExists.Overwrite, true, token: cts.Token);
-            await client.Disconnect();
+            using var source = File.OpenRead(localFilePath);
+            var status = await TransferMeasurement.Remote(() => client.UploadStream(source, targetPath, FtpRemoteExists.Overwrite, true, token: cts.Token));
+            if (status == FtpStatus.Success) TransferMeasurement.Sent(source.Position);
+            await TransferMeasurement.Remote(() => client.Disconnect());
 
             if (status == FtpStatus.Success)
             {
@@ -378,7 +382,7 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs * 4);
-            await ConnectClientAsync(client, site.Ftp!, cts.Token);
+            await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
 
             string targetRemote = NormalizeRemotePath(remoteFilePath);
 
@@ -399,12 +403,13 @@ public static class FtpService
                 Directory.CreateDirectory(dir);
             }
 
-            var status = await client.DownloadFile(destPath, targetRemote, FtpLocalExists.Overwrite, token: cts.Token);
-            await client.Disconnect();
+            var status = await TransferMeasurement.Remote(() => client.DownloadFile(destPath, targetRemote, FtpLocalExists.Overwrite, token: cts.Token));
+            await TransferMeasurement.Remote(() => client.Disconnect());
 
             if (status == FtpStatus.Success && File.Exists(destPath))
             {
                 long length = new FileInfo(destPath).Length;
+                TransferMeasurement.Received(length);
                 string checksum;
                 using (var stream = File.OpenRead(destPath))
                 {
@@ -441,19 +446,19 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs);
-            await ConnectClientAsync(client, site.Ftp!, cts.Token);
+            await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
 
             string targetPath = NormalizeRemotePath(remotePath);
             if (isDirectory)
             {
-                await client.DeleteDirectory(targetPath, cts.Token);
+                await TransferMeasurement.Remote(() => client.DeleteDirectory(targetPath, cts.Token));
             }
             else
             {
-                await client.DeleteFile(targetPath, cts.Token);
+                await TransferMeasurement.Remote(() => client.DeleteFile(targetPath, cts.Token));
             }
 
-            await client.Disconnect();
+            await TransferMeasurement.Remote(() => client.Disconnect());
             ActivityLogger.Log("warn", $"حذف {(isDirectory ? "پوشه" : "فایل")} {targetPath} از هاست انجام شد.", siteId);
             return (true, $"{(isDirectory ? "پوشه" : "فایل")} با موفقیت حذف شد.");
         }
@@ -477,11 +482,11 @@ public static class FtpService
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs);
-            await ConnectClientAsync(client, site.Ftp!, cts.Token);
+            await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
 
             string targetPath = NormalizeRemotePath(remoteDir);
-            bool created = await client.CreateDirectory(targetPath, cts.Token);
-            await client.Disconnect();
+            bool created = await TransferMeasurement.Remote(() => client.CreateDirectory(targetPath, cts.Token));
+            await TransferMeasurement.Remote(() => client.Disconnect());
 
             ActivityLogger.Log("success", $"پوشه جدید {targetPath} در هاست ایجاد شد.", siteId);
             return (true, "پوشه با موفقیت ساخته شد.");

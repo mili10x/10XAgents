@@ -8,6 +8,7 @@ import readline from 'node:readline';
 import { AccessError as ActionError, AccessClient } from './access-client.mjs';
 import { NativeAccountsBridge } from './native-accounts-bridge.mjs';
 import { ProjectRegistry } from './project-registry.mjs';
+import {RequestJournal,scope,validId,operations} from './request-trace.mjs';
 const defaultDataRoot=()=>path.join(process.env.LOCALAPPDATA || process.cwd(),'10XAgents');
 
 const appRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
@@ -42,6 +43,7 @@ export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,
   if(!Number.isInteger(port)||port<0||port>65535)throw new ActionError('Invalid port');
   if(launchFile&&!path.isAbsolute(launchFile))throw new ActionError('Launch file must be absolute');
   const projects = new ProjectRegistry(dataRoot);
+  const journal = new RequestJournal(dataRoot);
   const access = accessClient || new AccessClient({nativeBridge:accessBridge});
   const apiAction=async input=>{
     if(!apiBridge)throw new ActionError('مخزن API فقط در برنامهٔ ویندوزی خصوصی در دسترس است.',503);
@@ -64,7 +66,21 @@ export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,
   const launchKey=randomBytes(32).toString('hex'),session=randomBytes(32).toString('hex');
   let authority,origin,closing=false;
   const server=http.createServer(async(req,res)=>{
-    const send=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value));};
+    let attached;
+    const observe=(operation,args,work)=>{
+      if(validId(req.headers['x-tenx-request'])){
+        attached={id:req.headers['x-tenx-request']};
+        return scope.run(attached,work);
+      }
+      return journal.run(operation,args,null,work,'access');
+    };
+    const send=(status,value)=>{
+      if(attached){
+        res.setHeader('X-Tenx-Request',attached.id);
+        for(const key of ['remoteMs','received','sent'])if(Number.isFinite(attached[key]))res.setHeader('X-Tenx-'+key,String(attached[key]));
+      }
+      res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value));
+    };
     try {
       if(closing)return send(503,{ok:false,error:'Runtime is shutting down'});
       if(req.headers.host!==authority)return send(403,{ok:false,error:'Host denied'});
@@ -82,7 +98,13 @@ export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,
         const action=input?.action;
         let data;
         if(typeof action!=='string')throw new ActionError('Invalid action',400);
-        if(action.startsWith('access_'))data=await access.action(input);
+        if(action.startsWith('access_')){
+          const operation=action==='access_test'?'test_connection':action==='access_credential_types'?'list_site_credentials':action.slice(7);
+          const run=()=>access.action(input);
+          if(Object.hasOwn(operations,operation)){
+            data=await observe(operation,{site_id:input.siteId,remote_path:input.remotePath,service:input.service,module:input.module,function:input.function},run);
+          }else data=await run();
+        }
         else if(action.startsWith('api_'))data=await apiAction(input);
         else if(action==='save_project'){
           if(input.siteId && !(await access.listSites()).sites.some(site=>site.id===input.siteId))throw new ActionError('سایت ثبت‌شده پیدا نشد.',400);
@@ -95,15 +117,18 @@ export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,
         return send(200,{ok:true,data});
       }
       if(req.method!=='GET')return send(405,{ok:false,error:'Method not allowed'});
-      if(url.pathname==='/api/state')return send(200,{ok:true,version:'0.4.1',mode:'access-center',projects:projects.list()});
-      if(url.pathname==='/api/projects')return send(200,{ok:true,data:{projects:projects.list()}});
+      if(url.pathname==='/api/state')return send(200,{ok:true,version:'0.4.2',mode:'access-center',projects:projects.list()});
+      if(url.pathname==='/api/projects')return send(200,{ok:true,data:await observe('list_projects',{},()=>({projects:projects.list()}))});
       if(url.pathname==='/api/project-context'){
-        const project=projects.get(url.searchParams.get('id'));
-        return send(200,{ok:true,data:{project}});
+        const id=url.searchParams.get('id');
+        return send(200,{ok:true,data:await observe('get_project_context',{project_id:id},()=>({project:projects.get(id)}))});
       }
       if(url.pathname==='/api/access/identity')return send(200,{ok:true,data:await access.identity()});
-      if(url.pathname==='/api/access/site')return send(200,{ok:true,data:await access.getSite(url.searchParams.get('id'))});
-      if(url.pathname==='/api/access/sites')return send(200,{ok:true,data:await access.listSites()});
+      if(url.pathname==='/api/access/site'){
+        const id=url.searchParams.get('id');
+        return send(200,{ok:true,data:await observe('get_site',{site_id:id},()=>access.getSite(id))});
+      }
+      if(url.pathname==='/api/access/sites')return send(200,{ok:true,data:await observe('list_sites',{},()=>access.listSites())});
       const asset=assets.get(url.pathname);if(!asset)return send(404,{ok:false,error:'Asset not allowed'});
       const file=path.join(uiRoot,asset[0]);if(!fs.existsSync(file))return send(503,{ok:false,error:'UI asset unavailable'});
       res.writeHead(200,{'Content-Type':asset[1],'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Permissions-Policy':'microphone=(), camera=()','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});res.end(fs.readFileSync(file));

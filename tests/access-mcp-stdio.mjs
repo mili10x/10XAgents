@@ -19,7 +19,7 @@ test('stdio adapter reaches the authenticated 10XAgents host and guards mutation
     child=spawn(process.execPath,[fileURLToPath(new URL('../runtime/access-mcp.mjs',import.meta.url))],{env:{...process.env,TENXAGENTS_DATA_ROOT:root},stdio:['pipe','pipe','pipe']});
     const rl=readline.createInterface({input:child.stdout}),it=rl[Symbol.asyncIterator]();
     const call=async(id,method,params)=>{child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n');const next=await Promise.race([it.next(),new Promise((_,reject)=>setTimeout(()=>reject(Error('MCP response timeout')),5000))]);return JSON.parse(next.value);};
-    assert.equal((await call(1,'initialize',{})).result.serverInfo.name,'10xagents-access');
+    assert.equal((await call(1,'initialize',{clientInfo:{name:'Fixture harness'}})).result.serverInfo.name,'10xagents-access');
     assert.equal((await call(2,'tools/list',{})).result.tools.length,14);
     const sites=await call(3,'tools/call',{name:'10xaccess_list_sites',arguments:{}});
     assert.equal(JSON.parse(sites.result.content[0].text).sites[0].id,'fixture');
@@ -30,6 +30,15 @@ test('stdio adapter reaches the authenticated 10XAgents host and guards mutation
     await app.close();app=null;
     const offline=await call(6,'tools/call',{name:'10xaccess_list_sites',arguments:{}});
     assert.equal(offline.result.isError,true);
+    const folder=path.join(root,'access','requests');
+    const entries=fs.readdirSync(folder).flatMap(file=>fs.readFileSync(path.join(folder,file),'utf8').trim().split('\n').map(JSON.parse));
+    assert.equal(entries.length,4);
+    const measured=entries.find(e=>e.Request.operation==='list_sites'&&e.Type==='success').Request;
+    assert.equal(measured.harness,'Fixture harness');
+    assert.equal(measured.rpcOut,Buffer.byteLength(JSON.stringify(sites)));
+    assert.equal(measured.rpcIn,Buffer.byteLength(JSON.stringify({jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'10xaccess_list_sites',arguments:{}}})));
+    assert.equal(measured.received,null);assert.equal(measured.remoteMs,null);
+    assert.equal(entries.filter(e=>e.Type==='error').length,2);
     child.stdin.end();await new Promise(resolve=>child.once('exit',resolve));
   }finally{child?.kill();if(app)await app.close();}
 });

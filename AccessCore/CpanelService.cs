@@ -43,7 +43,7 @@ public static class CpanelService
         {
             try
             {
-                var addresses = await Dns.GetHostAddressesAsync(site.Domain);
+                var addresses = await TransferMeasurement.Remote(() => Dns.GetHostAddressesAsync(site.Domain));
                 if (addresses.Any(address => address.Equals(configuredIp)))
                     baseUrl = new UriBuilder(configured) { Host = site.Domain }.Uri.ToString().TrimEnd('/');
             }
@@ -69,10 +69,12 @@ public static class CpanelService
 
         try
         {
-            using var response = await _httpClient.SendAsync(request);
-            string responseContent = await response.Content.ReadAsStringAsync();
-
-            var doc = JsonDocument.Parse(responseContent);
+            using var response = await TransferMeasurement.Remote(() => _httpClient.SendAsync(request));
+            var bytes = await response.Content.ReadAsByteArrayAsync();
+            TransferMeasurement.Received(bytes.LongLength);
+            // The UAPI request is a GET with an empty body.
+            TransferMeasurement.Sent(0);
+            var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             var envelope = doc.RootElement;
             if (!envelope.TryGetProperty("status", out _) && envelope.TryGetProperty("result", out var nested)) envelope = nested;
             if (response.IsSuccessStatusCode && envelope.ValueKind == JsonValueKind.Object && envelope.TryGetProperty("status", out var statusEl) && statusEl.ValueKind == JsonValueKind.Number && statusEl.TryGetInt32(out int status) && status == 1)

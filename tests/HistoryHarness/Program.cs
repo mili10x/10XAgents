@@ -2,6 +2,17 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using TenXAccess.Core;
 
+if (args.Length==2 && args[0]=="--request-fixture")
+{
+    // Only test-generated fixtures may use this readback entry point.
+    string fixture=Path.GetFullPath(args[1]);
+    if(Path.GetDirectoryName(fixture)!=Path.TrimEndingDirectorySeparator(Path.GetTempPath()) || !Path.GetFileName(fixture).StartsWith("tenx-trace-"))
+        throw new InvalidDataException("Unexpected fixture root");
+    ActivityLogger.Configure(fixture);
+    Console.WriteLine(JsonSerializer.Serialize(new {all=ActivityLogger.Timeline(200,0,false),attention=ActivityLogger.Timeline(2,0,true)}));
+    return;
+}
+
 if(args.Length==1 && args[0]=="--import-live")
 {
     string destination=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"10XAgents");

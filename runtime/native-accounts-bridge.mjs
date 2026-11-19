@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {AccessError as ActionError} from './access-client.mjs';
+import {scope} from './request-trace.mjs';
 
 export class NativeAccountsBridge {
   constructor(output=process.stdout,kind='account'){this.output=output;this.kind=kind;this.pending=new Map();this.closed=false;}
@@ -10,14 +11,21 @@ export class NativeAccountsBridge {
     const id=randomUUID();
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{this.pending.delete(id);reject(new ActionError(this.label()+' پاسخ نداد؛ وضعیت را تازه بخوانید.',503));},action==='isolated_oauth_login'?90000:this.kind==='api'&&action==='api_complete'?650000:this.kind==='access'?35000:30000);
-      this.pending.set(id,{resolve,reject,timer});
-      try{this.output.write(JSON.stringify({type:`tenx:${this.kind}_request`,id,action,payload})+'\n');}
+      const trace=this.kind==='access'?scope.getStore():null;
+      this.pending.set(id,{resolve,reject,timer,trace});
+      try{this.output.write(JSON.stringify({type:`tenx:${this.kind}_request`,id,action,payload,...(trace?{requestId:trace.id}:{})})+'\n');}
       catch(error){clearTimeout(timer);this.pending.delete(id);reject(new ActionError('ارتباط با '+this.label()+' برقرار نشد.',503));}
     });
   }
   receive(line){let message;try{message=JSON.parse(line);}catch{return false;}
     if(message?.type!==`tenx:${this.kind}_result`||!this.pending.has(message.id))return false;
     const waiter=this.pending.get(message.id);this.pending.delete(message.id);clearTimeout(waiter.timer);
+    if(waiter.trace && message.metrics){
+      for(const key of ['remoteMs','received','sent']){
+        const value=message.metrics[key];
+        if(Number.isFinite(value) && value>=0)waiter.trace[key]=(waiter.trace[key]??0)+value;
+      }
+    }
     if(message.ok===true)waiter.resolve(message.data);
     else waiter.reject(new ActionError(String(message.error||'عملیات '+this.label()+' ناموفق بود.').slice(0,500),409));
     return true;

@@ -1,0 +1,57 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
+import {randomUUID,createHash} from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+// Scope follows each request across awaits. Tool arguments and results never enter the journal.
+export const scope=new AsyncLocalStorage();
+const writer=randomUUID(), uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const name=value=>typeof value==='string' && /^[\p{L}\p{N}\u200c_ .()/-]{1,64}$/u.test(value)?value:null;
+export const validId=value=>typeof value==='string' && uuid.test(value);
+export const operations={
+  list_projects:'فهرست پروژه‌ها',get_project_context:'خواندن اطلاعات پروژه',list_site_credentials:'خواندن نوع اعتبارنامه‌ها',
+  list_sites:'فهرست سایت‌ها',get_site:'خواندن مشخصات سایت',test_connection:'آزمون اتصال',ftp_list:'فهرست پوشه',
+  ftp_read:'خواندن فایل',ftp_write:'نوشتن فایل',ftp_upload:'ارسال فایل',ftp_download:'دریافت فایل',
+  ftp_delete:'حذف از هاست',ftp_mkdir:'ساخت پوشه',cpanel_call:'درخواست cPanel'
+};
+function resourceFor(operation,args){
+  if(operation==='get_project_context')return name(args?.project_id);
+  if(operation==='test_connection')return ['ftp','cpanel'].includes(args?.service)?args.service:null;
+  if(operation==='cpanel_call')return name(args?.module)&&name(args?.function)?name(args.module+'.'+args.function):null;
+  if(!operation.startsWith('ftp_'))return null;
+  const value=args?.remote_path;
+  if(!value)return operation==='ftp_list'?'پوشهٔ پیش‌فرض':null;
+  return typeof value==='string' && value.length<=512 && !/[?#@:\\\x00-\x1f\x7f]/.test(value)?value:null;
+}
+function localStamp(date){
+  return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,-1);
+}
+export class RequestJournal {
+  constructor(root){this.dir=path.join(root,'access','requests');this.session=randomUUID();this.client=null;}
+  identify(value){this.client=name(value);}
+  async run(operation,args,meta,work,source='MCP'){
+    if(!Object.hasOwn(operations,operation))return work();
+    const started=performance.now(),id=randomUUID(),actor=name(meta?.['io.10xagents/actor']);
+    const site=typeof args?.site_id==='string' && /^[\w-]{1,80}$/.test(args.site_id)?args.site_id:null;
+    const resource=resourceFor(operation,args),key=meta?.['io.10xagents/request-id'];
+    const group=validId(key)?createHash('sha256').update(JSON.stringify([this.session,actor,operation,site,resource,key])).digest('hex'):id;
+    const trace={id,group,operation,source,harness:this.client,actor,resource,site,remoteMs:null,received:null,sent:null,rpcIn:null,rpcOut:null};
+    let success=false;
+    try{
+      const value=await scope.run(trace,work);
+      success=value?.success!==false && value?.isError!==true;
+      return value;
+    }finally{
+      const now=new Date(),at=localStamp(now);
+      const record={Id:id,Timestamp:at,Type:success?'success':'error',SiteId:site,Message:operations[operation],
+        Request:{group,operation,source,harness:trace.harness,actor,resource,utc:now.toISOString(),
+          durationMs:Math.max(0,Math.round((performance.now()-started)*100)/100),remoteMs:trace.remoteMs,
+          received:trace.received,sent:trace.sent,rpcIn:trace.rpcIn,rpcOut:trace.rpcOut}};
+      const file=path.join(this.dir,at.slice(0,10)+'-'+writer+'.jsonl'),line=JSON.stringify(record)+'\n';
+      try{
+        try{fs.appendFileSync(file,line,{mode:0o600});}
+        catch(error){if(error.code!=='ENOENT')throw error;fs.mkdirSync(this.dir,{recursive:true});fs.appendFileSync(file,line,{mode:0o600});}
+      }catch{process.stderr.write('10XAgents could not persist request metrics.\n');}
+    }
+  }
+}

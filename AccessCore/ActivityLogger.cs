@@ -16,6 +16,8 @@ public class LogEntry
     public string? SiteId { get; set; }
     public string Message { get; set; } = string.Empty;
     public object? Details { get; set; }
+    public string? ParentRequest { get; set; }
+    public RequestSample? Request { get; set; }
 }
 
 public static class ActivityLogger
@@ -58,7 +60,8 @@ public static class ActivityLogger
             Message = message,
             SiteId = siteId,
             Actor = actor,
-            Details = details
+            Details = details,
+            ParentRequest = TransferMeasurement.RequestId
         };
 
         _recentLogs.Enqueue(entry);
@@ -88,7 +91,7 @@ public static class ActivityLogger
         return query.TakeLast(limit).Reverse().ToList();
     }
 
-    public static (List<LogEntry> logs, int total) GetHistory(int limit, int offset, string? siteId)
+    private static List<LogEntry> ReadHistory(string? siteId)
     {
         lock (_fileLock)
         {
@@ -102,9 +105,20 @@ public static class ActivityLogger
                     }
                     catch (JsonException) { /* Current log remains untouched. */ }
             // Keep every event, including duplicate IDs or byte-identical lines.
-            var ordered = entries.OrderByDescending(e => e.Timestamp, StringComparer.Ordinal).ThenBy(e => e.Id, StringComparer.Ordinal).ToList();
-            return (ordered.Skip(offset).Take(limit).ToList(), ordered.Count);
+            return entries;
         }
+    }
+
+    public static (List<LogEntry> logs, int total) GetHistory(int limit, int offset, string? siteId)
+    {
+        var entries=ReadHistory(siteId);
+        var ordered=entries.OrderByDescending(e=>e.Timestamp,StringComparer.Ordinal).ThenBy(e=>e.Id,StringComparer.Ordinal);
+        return (ordered.Skip(offset).Take(limit).ToList(),entries.Count);
+    }
+
+    public static object Timeline(int limit,int offset,bool attention)
+    {
+        lock (_fileLock) return RequestHistory.Page(DataRoot,ReadHistory(null),limit,offset,attention);
     }
 
     // Clears the current view only after preserving both the owned activity
@@ -127,6 +141,8 @@ public static class ActivityLogger
                 File.WriteAllBytes(temp,Array.Empty<byte>());
                 if(legacyPointer!=null)File.Delete(pointer);
                 File.Move(temp,LogFilePath,true);
+                string journal=RequestHistory.Journal(DataRoot);
+                if(Directory.Exists(journal))Directory.Move(journal,Path.Combine(backupDir,"requests"));
                 while(_recentLogs.TryDequeue(out _)) { }
             }
             catch

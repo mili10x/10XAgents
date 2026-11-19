@@ -108,6 +108,8 @@ public static class AccessController
         {
             int limit=Math.Clamp(payload["limit"]?.Value<int>()??70,1,200);
             int offset=Math.Clamp(payload["offset"]?.Value<int>()??0,0,1000000);
+            if(payload["timeline"]?.Value<bool>()==true)
+                return new {backend=Backend(),page=ActivityLogger.Timeline(limit,offset,payload["attention"]?.Value<bool>()==true)};
             var history=ActivityLogger.GetHistory(limit,offset,null);
             return new {success=true,backend=Backend(),total=history.total,offset,logs=history.logs.Select(log=>new {id=log.Id,at=log.Timestamp,type=log.Type,message=log.Message,siteId=log.SiteId}).ToArray()};
         }

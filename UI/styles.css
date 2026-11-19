@@ -105,3 +105,16 @@ dialog .modal-head h2 {font-size:18px;}.modal-foot,.modal-footer {position:stick
   .surface-access .data-scroll .controls-row{justify-content:center;gap:2px;}
   .surface-access .data-scroll td .state-pill{padding:2px;}.surface-access .data-scroll td .state-pill .ico{width:16px;height:16px;}
 }
+
+.trace-today,.trace-strip {display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;}
+.trace-today {margin:-12px 0 24px;color:var(--muted);font-size:.85rem;}
+.trace-today>span+span {border-inline-start:1px solid var(--line);padding-inline-start:.6rem;}
+.event-main .trace-strip {display:flex;line-height:1.65;}
+.trace-strip i {font-style:normal;opacity:.5;}
+.trace-metric {white-space:nowrap;font-variant-numeric:tabular-nums;}
+.event-main strong .trace-metric,.trace-slow {color:#e8c589;font-size:.8rem;}
+.btn.attention-on,.btn[aria-pressed="true"] {color:#e8c589;background:#382f20;border-color:#756448;}
+.trace-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:12px 20px;margin:10px 0;}
+.trace-grid dt,.trace-row h3 {font-size:.8rem;color:var(--muted);}
+.trace-grid dd {margin:3px 0 0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}
+.trace-row h3 {margin:18px 0 0;}

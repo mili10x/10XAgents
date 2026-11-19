@@ -96,6 +96,11 @@ export class AccessClient {
     if(input.action==='access_history'){
       const limit=input.limit===undefined?70:Number(input.limit),offset=input.offset===undefined?0:Number(input.offset);
       if(!Number.isInteger(limit)||limit<1||limit>200||!Number.isInteger(offset)||offset<0||offset>1000000)throw new AccessError('صفحهٔ رویدادها معتبر نیست.',400);
+      if(input.timeline===true){
+        const result=await this.call('access_history',{limit,offset,timeline:true,attention:input.attention===true});
+        if(!result.page?.success || !Array.isArray(result.page.logs))throw new AccessError('خواندن خط زمانی ناموفق بود.');
+        return {...result.page,backend:backend(result)};
+      }
       const result=await this.call('access_history',{limit,offset});
       return {success:result?.success===true,backend:backend(result),total:result.total,offset,logs:Array.isArray(result?.logs)?result.logs.map(log=>({id:short(log.id,64),at:short(log.at,64),type:short(log.type,20),message:short(log.message,1000),siteId:short(log.siteId,80)})):[]};
     }

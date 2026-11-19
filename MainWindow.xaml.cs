@@ -127,6 +127,8 @@ namespace TenXMultiSpace
             try{request=JObject.Parse(line);}catch{return;}
             var requestType=request["type"]?.ToString();
             if((requestType!="tenx:access_request"&&requestType!="tenx:api_request")||!Guid.TryParse(request["id"]?.ToString(),out var requestId))return;
+            using var measurement=requestType=="tenx:access_request" && Guid.TryParseExact(request["requestId"]?.ToString(),"D",out var traceId)
+                ? new TenXAccess.Core.TransferMeasurement(traceId) : null;
             bool ok=false;object? data=null;string? error=null;
             try
             {
@@ -147,7 +149,7 @@ namespace TenXMultiSpace
             catch(Exception ex){error=ex.Message;}
             try
             {
-                var response=JsonConvert.SerializeObject(new{type=requestType=="tenx:api_request"?"tenx:api_result":"tenx:access_result",id=requestId.ToString(),ok,data,error});
+                var response=JsonConvert.SerializeObject(new{type=requestType=="tenx:api_request"?"tenx:api_result":"tenx:access_result",id=requestId.ToString(),ok,data,error,metrics=measurement?.Snapshot()});
                 await _nativeInput.WaitAsync();
                 try{if(_runtime is {HasExited:false})await _runtime.StandardInput.WriteLineAsync(response);}
                 finally{_nativeInput.Release();}

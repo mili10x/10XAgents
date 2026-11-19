@@ -15,6 +15,11 @@ test('authenticated browser can page history and preserve local project path',as
   const entries=Array.from({length:205},(_,i)=>({id:String(i),at:'2026-01-01T00:00:00',type:'info',message:`event ${i}`,siteId:'fixture'}));
   const accessClient={async listSites(){return {backend,sites:[{id:'fixture',name:'Fixture',localPath:'C:\\fixture-project',remotePath:'/',ftp:{},services:{},credentials:{}}]};},
     async action(input){
+      if(input.action==='access_history' && input.attention){
+        const at=new Date().toISOString(),attempt={at,type:'error',durationMs:825,remoteMs:700,received:null,sent:null,rpcIn:35,rpcOut:60};
+        const request={operation:'ftp_read',durationMs:825,actor:'قاری',source:'MCP',harness:'Fixture harness',resource:'/a.txt',attempts:[attempt]};
+        return {success:true,total:1,logs:[{id:'trace',at,siteId:'fixture',type:'error',message:'خواندن فایل',request}]};
+      }
       if(input.action==='access_history')return {success:true,total:entries.length,offset:input.offset,logs:entries.slice(input.offset,input.offset+input.limit)};
       if(input.action==='access_network')return {success:true,adapters:[{id:'nic-fixture',name:'Fixture adapter',address:'192.0.2.5'}]};
       if(input.action==='access_select_network'){assert.equal(input.adapterId,'nic-fixture');return {success:true};}
@@ -37,6 +42,15 @@ test('authenticated browser can page history and preserve local project path',as
     await page.locator('.event-main strong').filter({hasText:/^event 18$/}).waitFor();
     await page.getByRole('button',{name:'رویدادهای جدیدتر'}).click();
     await page.locator('.event-main strong').filter({hasText:/^event 0$/}).waitFor();
+    await page.setViewportSize({width:320,height:700});
+    await page.getByRole('button',{name:'نیاز به توجه'}).press('Enter');
+    await page.locator('.trace-row > summary').press('Enter');
+    await page.getByText('Fixture harness',{exact:true}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'نیاز به توجه'}).getAttribute('aria-pressed'),'true');
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'Expanded trace must fit a 320px viewport');
+    await page.getByRole('button',{name:'نیاز به توجه'}).click();
+    await page.locator('.event-main strong').filter({hasText:/^event 0$/}).waitFor();
+    await page.setViewportSize({width:1280,height:800});
     const navAccess=page.getByRole('link',{name:'دسترسی سایت‌ها'});
     await navAccess.focus();
     await page.getByRole('tooltip').filter({hasText:'دسترسی سایت‌ها'}).waitFor();
