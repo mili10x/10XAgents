@@ -32,7 +32,9 @@ test('native timeline correlates explicit retries, compares matching payloads, a
     fs.writeFileSync(file,entries.map(e=>JSON.stringify(e)).join('\n')+'\n{"partial"');
     fs.writeFileSync(path.join(root,'access','activity.log'),JSON.stringify({Id:'subevent',Timestamp:new Date().toISOString(),Type:'info',ParentRequest:entries[0].Id,Message:'nested'})+'\n');
     const stdout=execFileSync('dotnet',['run','--no-restore','--project','tests/HistoryHarness/HistoryHarness.csproj','--','--request-fixture',root],{cwd:path.resolve(import.meta.dirname,'..'),encoding:'utf8',timeout:60000});
-    const {all,attention}=JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
+    const {all,attention,harnessUnknown,harnessDemo}=JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
+    assert.equal(harnessUnknown.harnessView,true);assert.equal(harnessUnknown.total,0);assert.equal(harnessUnknown.summary.count,0);
+    assert.equal(harnessDemo.total,3);assert.equal(harnessDemo.logs.length,3);assert(harnessDemo.logs.every(x=>x.siteId==='demo'));
     assert.equal(all.total,12);assert.equal(all.summary.count,13);assert.equal(all.summary.failed,1);
     assert.equal(all.summary.received,500000+10*12);assert.equal(all.summary.sent,null);
     assert.equal(attention.total,3);assert.equal(attention.logs.length,2);

@@ -24,6 +24,8 @@ namespace TenXMultiSpace
         private readonly string _dataRoot;
         private readonly string _startupLog;
         private bool _closing;
+        private Task<string>? _backendReady;
+        private bool _webStarted;
         public MainWindow()
         {
             InitializeComponent();
@@ -38,10 +40,10 @@ namespace TenXMultiSpace
                 if(File.Exists(icoPath)) Icon=System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(icoPath));
                 _trayIcon=new NotifyIcon{Text="10XAgents",Icon=File.Exists(icoPath)?new Icon(icoPath):SystemIcons.Application,Visible=true};
                 var menu=new ContextMenuStrip();
-                menu.Items.Add("باز کردن 10XAgents",null,(_,_)=>{Show();WindowState=WindowState.Maximized;Activate();});
+                menu.Items.Add("باز کردن 10XAgents",null,(_,_)=>ShowAccessCenter());
                 menu.Items.Add("خروج",null,(_,_)=>Close());
                 _trayIcon.ContextMenuStrip=menu;
-                _trayIcon.DoubleClick+=(_,_)=>{Show();WindowState=WindowState.Maximized;Activate();};
+                _trayIcon.DoubleClick+=(_,_)=>ShowAccessCenter();
             }
             catch{ }
             Loaded+=MainWindow_Loaded;
@@ -49,8 +51,6 @@ namespace TenXMultiSpace
             Closing+=MainWindow_Closing;
         }
 
-        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr handle,int command);
-        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr handle);
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr handle,int attribute,ref int value,int size);
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr handle,int attribute,out int value,int size);
         private void ApplyDarkTitleBar(IntPtr handle)
@@ -62,35 +62,60 @@ namespace TenXMultiSpace
             var readResult=DwmGetWindowAttribute(handle,35,out var actualCaption,sizeof(int));
             File.AppendAllText(_startupLog,$"Title bar dark: mode={darkResult}, caption={captionResult}, text={textResult}, read={readResult}, colorref={actualCaption:x8}"+Environment.NewLine);
         }
+        public void ShowAccessCenter()
+        {
+            if(_closing)return;
+            Show();WindowState=WindowState.Maximized;Activate();
+        }
+
+        internal async void StartBackground()
+        {
+            try { await (_backendReady ??= StartRuntimeAsync()); }
+            catch(Exception ex)
+            {
+                File.AppendAllText(_startupLog,"MCP backend startup failed: "+ex.GetType().Name+Environment.NewLine);
+                if(!_closing)Close();
+            }
+        }
+
+        private async Task<string> StartRuntimeAsync()
+        {
+            await Task.Run(()=>{SiteManager.Configure(_dataRoot);ApiVaultController.Configure(_dataRoot);});
+            if(_closing)throw new OperationCanceledException();
+            var node=Path.Combine(AppContext.BaseDirectory,"runtime","node.exe");
+            if(!File.Exists(node)) node="node";
+            var launch=Path.Combine(_dataRoot,$"host-launch-{Environment.ProcessId}.json");
+            if(File.Exists(launch)) File.Delete(launch);
+            var psi=new ProcessStartInfo(node){WorkingDirectory=AppContext.BaseDirectory,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
+            foreach(var arg in new[]{Path.Combine(AppContext.BaseDirectory,"runtime","server.mjs"),"--port","0","--data-root",_dataRoot,"--launch-file",launch,"--native-access"}) psi.ArgumentList.Add(arg);
+            _runtime=Process.Start(psi)??throw new InvalidOperationException("موتور 10XAgents شروع نشد.");
+            _runtime.OutputDataReceived+=async(_,a)=>{if(a.Data!=null)await HandleNativeRequest(a.Data);};
+            _runtime.ErrorDataReceived+=(_,a)=>{if(!string.IsNullOrWhiteSpace(a.Data)) File.AppendAllText(_startupLog,"Runtime: "+a.Data+Environment.NewLine);};
+            _runtime.EnableRaisingEvents=true;
+            _runtime.Exited+=(_,_)=>Dispatcher.BeginInvoke(new Action(()=>{if(!_closing)Close();}));
+            _runtime.BeginOutputReadLine();_runtime.BeginErrorReadLine();
+            for(var n=0;n<200&&!File.Exists(launch);n++)
+            {
+                if(_runtime.HasExited) throw new InvalidOperationException("موتور برنامه متوقف شد؛ host.log را بررسی کنید.");
+                await Task.Delay(100);
+            }
+            if(!File.Exists(launch)) throw new TimeoutException("موتور برنامه آماده نشد.");
+            var info=JObject.Parse(await File.ReadAllTextAsync(launch));
+            var launchUrl=info["url"]?.ToString()??throw new InvalidDataException("نشست برنامه دریافت نشد.");
+            var uri=new Uri(launchUrl);
+            _runtimePort=uri.Port;
+            if(uri.Scheme!="http"||uri.Host!="127.0.0.1"||_runtimePort<=0) throw new InvalidDataException("نشست معتبر نیست.");
+            return launchUrl;
+        }
+
         private async void MainWindow_Loaded(object sender,RoutedEventArgs e)
         {
+            if(_webStarted)return;
+            _webStarted=true;
             try
             {
-                await Task.Run(()=>{SiteManager.Configure(_dataRoot);ApiVaultController.Configure(_dataRoot);});
-                var hwnd=new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
-                ShowWindow(hwnd,3);SetForegroundWindow(hwnd);WindowState=WindowState.Maximized;Activate();
-                File.AppendAllText(_startupLog,"Native window ready "+hwnd+Environment.NewLine);
-                var node=Path.Combine(AppContext.BaseDirectory,"runtime","node.exe");
-                if(!File.Exists(node)) node="node";
-                var launch=Path.Combine(_dataRoot,$"host-launch-{Environment.ProcessId}.json");
-                if(File.Exists(launch)) File.Delete(launch);
-                var psi=new ProcessStartInfo(node){WorkingDirectory=AppContext.BaseDirectory,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
-                foreach(var arg in new[]{Path.Combine(AppContext.BaseDirectory,"runtime","server.mjs"),"--port","0","--data-root",_dataRoot,"--launch-file",launch,"--native-access"}) psi.ArgumentList.Add(arg);
-                _runtime=Process.Start(psi)??throw new InvalidOperationException("موتور 10XAgents شروع نشد.");
-                _runtime.OutputDataReceived+=async(_,a)=>{if(a.Data!=null)await HandleNativeRequest(a.Data);};
-                _runtime.ErrorDataReceived+=(_,a)=>{if(!string.IsNullOrWhiteSpace(a.Data)) File.AppendAllText(_startupLog,"Runtime: "+a.Data+Environment.NewLine);};
-                _runtime.BeginOutputReadLine();_runtime.BeginErrorReadLine();
-                for(var n=0;n<200&&!File.Exists(launch);n++)
-                {
-                    if(_runtime.HasExited) throw new InvalidOperationException("موتور برنامه متوقف شد؛ host.log را بررسی کنید.");
-                    await Task.Delay(100);
-                }
-                if(!File.Exists(launch)) throw new TimeoutException("موتور برنامه آماده نشد.");
-                var info=JObject.Parse(await File.ReadAllTextAsync(launch));
-                var launchUrl=info["url"]?.ToString()??throw new InvalidDataException("نشست برنامه دریافت نشد.");
-                var uri=new Uri(launchUrl);
-                _runtimePort=uri.Port;
-                if(uri.Scheme!="http"||uri.Host!="127.0.0.1"||_runtimePort<=0) throw new InvalidDataException("نشست معتبر نیست.");
+                var launchUrl=await (_backendReady ??= StartRuntimeAsync());
+                if(_closing)return;
                 var environment=await CoreWebView2Environment.CreateAsync(null,Path.Combine(_dataRoot,"WebView2Cache"));
                 await MainWebView.EnsureCoreWebView2Async(environment);
                 var web=MainWebView.CoreWebView2;
@@ -160,6 +185,7 @@ namespace TenXMultiSpace
         {
             if(_closing)return;
             e.Cancel=true;_closing=true;
+            await System.Windows.Threading.Dispatcher.Yield();
             try
             {
                 if(_runtime is {HasExited:false})

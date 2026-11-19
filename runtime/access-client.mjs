@@ -97,7 +97,8 @@ export class AccessClient {
       const limit=input.limit===undefined?70:Number(input.limit),offset=input.offset===undefined?0:Number(input.offset);
       if(!Number.isInteger(limit)||limit<1||limit>200||!Number.isInteger(offset)||offset<0||offset>1000000)throw new AccessError('صفحهٔ رویدادها معتبر نیست.',400);
       if(input.timeline===true){
-        const result=await this.call('access_history',{limit,offset,timeline:true,attention:input.attention===true});
+        const filter=input.forHarness===true?{forHarness:true,...(input.siteId===undefined?{}:{siteId:siteId(input.siteId)})}:{};
+        const result=await this.call('access_history',{limit,offset,timeline:true,attention:input.attention===true,...filter});
         if(!result.page?.success || !Array.isArray(result.page.logs))throw new AccessError('خواندن خط زمانی ناموفق بود.');
         return {...result.page,backend:backend(result)};
       }
@@ -105,6 +106,18 @@ export class AccessClient {
       return {success:result?.success===true,backend:backend(result),total:result.total,offset,logs:Array.isArray(result?.logs)?result.logs.map(log=>({id:short(log.id,64),at:short(log.at,64),type:short(log.type,20),message:short(log.message,1000),siteId:short(log.siteId,80)})):[]};
     }
     const id=siteId(input.siteId);
+    if(input.action==='access_site_metadata'){
+      const operation=input.operation;
+      if(!['cpanel.domain','database.schema','database.privileges'].includes(operation))throw new AccessError('عملیات فراداده معتبر نیست.',400);
+      const result=await this.call('access_site_metadata',{siteId:id,operation});
+      backend(result);
+      if(result.success!==true || !result.metadata)throw new AccessError('فرادادهٔ سایت در دسترس نیست.');
+      const value=result.metadata;
+      const metadata=operation==='cpanel.domain'?{domain:value.domain,type:value.type}:
+        operation==='database.schema'?{schema:value.schema,diskBytes:value.diskBytes??null}:
+        {schema:value.schema,user:value.user,privileges:value.privileges};
+      return {siteId:id,operation,metadata};
+    }
     if(input.action==='access_credential_types'){
       const result=await this.call('access_credential_types',{siteId:id});
       backend(result);

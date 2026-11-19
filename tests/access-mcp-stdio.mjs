@@ -16,11 +16,11 @@ test('stdio adapter reaches the authenticated 10XAgents host and guards mutation
   try{
     app=await startServer({dataRoot:root,launchFile:path.join(root,`host-launch-${process.pid}.json`),accessClient});
     fs.writeFileSync(path.join(root,'host-launch-99999999.json'),'{"url":"http://127.0.0.1:1/?key='+('a'.repeat(64))+'","pid":99999999}');
-    child=spawn(process.execPath,[fileURLToPath(new URL('../runtime/access-mcp.mjs',import.meta.url))],{env:{...process.env,TENXAGENTS_DATA_ROOT:root},stdio:['pipe','pipe','pipe']});
+    child=spawn(process.execPath,[fileURLToPath(new URL('../runtime/access-mcp.mjs',import.meta.url)),'--no-start'],{env:{...process.env,TENXAGENTS_DATA_ROOT:root},stdio:['pipe','pipe','pipe']});
     const rl=readline.createInterface({input:child.stdout}),it=rl[Symbol.asyncIterator]();
     const call=async(id,method,params)=>{child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n');const next=await Promise.race([it.next(),new Promise((_,reject)=>setTimeout(()=>reject(Error('MCP response timeout')),5000))]);return JSON.parse(next.value);};
     assert.equal((await call(1,'initialize',{clientInfo:{name:'Fixture harness'}})).result.serverInfo.name,'10xagents-access');
-    assert.equal((await call(2,'tools/list',{})).result.tools.length,14);
+    assert.equal((await call(2,'tools/list',{})).result.tools.length,18);
     const sites=await call(3,'tools/call',{name:'10xaccess_list_sites',arguments:{}});
     assert.equal(JSON.parse(sites.result.content[0].text).sites[0].id,'fixture');
     const denied=await call(4,'tools/call',{name:'10xaccess_ftp_delete',arguments:{site_id:'fixture',remote_path:'/test',is_directory:false}});

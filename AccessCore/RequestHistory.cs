@@ -79,10 +79,12 @@ internal static class RequestHistory
         return total;
     }
 
-    internal static object Page(string root, List<LogEntry> activity, int limit, int offset, bool attention)
+    internal static object Page(string root, List<LogEntry> activity, int limit, int offset, bool attention,bool forHarness=false,string? siteId=null)
     {
         var samples = ReadRequests(root);
+        if(siteId!=null)samples.RemoveAll(e=>!string.Equals(e.SiteId,siteId,StringComparison.OrdinalIgnoreCase));
         var recorded = samples.Select(e=>e.Id).ToHashSet(StringComparer.Ordinal);
+        if(forHarness)samples.RemoveAll(e=>e.Request!.Operation=="list_activity");
         var requests = GroupRequests(samples).ToList();
         var ordinary = activity.Where(e=>e.ParentRequest==null || !recorded.Contains(e.ParentRequest))
             .Select(e=>new Row(e,Array.Empty<LogEntry>(),null));
@@ -96,14 +98,14 @@ internal static class RequestHistory
             received=SumMeasured(measured.Select(s=>s.Received)),sent=SumMeasured(measured.Select(s=>s.Sent))};
         var logs = rows.Skip(offset).Take(limit).Select(row=>{
             var e=row.Entry;
-            return new {id=e.Id,at=e.Request?.Utc.ToString("O") ?? e.Timestamp,type=e.Type,message=e.Message,siteId=e.SiteId,
+            return new {id=e.Id,at=e.Request?.Utc.ToString("O") ?? e.Timestamp,type=e.Type,message=forHarness && e.Request==null?null:e.Message,siteId=e.SiteId,
                 request=e.Request==null?null:new {operation=e.Request.Operation,source=e.Request.Source,harness=e.Request.Harness,
                     actor=e.Request.Actor,resource=e.Request.Resource,ratio=row.Ratio,
                     durationMs=row.Attempts.Sum(a=>a.Request!.DurationMs),
                     received=SumMeasured(row.Attempts.Select(a=>a.Request!.Received)),sent=SumMeasured(row.Attempts.Select(a=>a.Request!.Sent)),
-                    attempts=row.Attempts.Select(a=>new {at=a.Request!.Utc.ToString("O"),type=a.Type,durationMs=a.Request.DurationMs,
+                    attemptCount=row.Attempts.Length,attempts=(forHarness?row.Attempts.TakeLast(20):row.Attempts.AsEnumerable()).Select(a=>new {at=a.Request!.Utc.ToString("O"),type=a.Type,durationMs=a.Request.DurationMs,
                         remoteMs=a.Request.RemoteMs,received=a.Request.Received,sent=a.Request.Sent,rpcIn=a.Request.RpcIn,rpcOut=a.Request.RpcOut}).ToArray()}};
         }).ToArray();
-        return new {success=true,total=rows.Count,offset,logs,summary};
+        return new {success=true,harnessView=forHarness,total=rows.Count,offset,logs,summary};
     }
 }

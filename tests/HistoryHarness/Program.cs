@@ -9,7 +9,8 @@ if (args.Length==2 && args[0]=="--request-fixture")
     if(Path.GetDirectoryName(fixture)!=Path.TrimEndingDirectorySeparator(Path.GetTempPath()) || !Path.GetFileName(fixture).StartsWith("tenx-trace-"))
         throw new InvalidDataException("Unexpected fixture root");
     ActivityLogger.Configure(fixture);
-    Console.WriteLine(JsonSerializer.Serialize(new {all=ActivityLogger.Timeline(200,0,false),attention=ActivityLogger.Timeline(2,0,true)}));
+    Console.WriteLine(JsonSerializer.Serialize(new {all=ActivityLogger.Timeline(200,0,false),attention=ActivityLogger.Timeline(2,0,true),
+        harnessUnknown=ActivityLogger.Timeline(3,0,false,true,"missing"),harnessDemo=ActivityLogger.Timeline(3,0,true,true,"demo")}));
     return;
 }
 

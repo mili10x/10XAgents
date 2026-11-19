@@ -116,9 +116,9 @@ public static class ActivityLogger
         return (ordered.Skip(offset).Take(limit).ToList(),entries.Count);
     }
 
-    public static object Timeline(int limit,int offset,bool attention)
+    public static object Timeline(int limit,int offset,bool attention,bool forHarness=false,string? siteId=null)
     {
-        lock (_fileLock) return RequestHistory.Page(DataRoot,ReadHistory(null),limit,offset,attention);
+        lock (_fileLock) return RequestHistory.Page(DataRoot,ReadHistory(siteId),limit,offset,attention,forHarness,siteId);
     }
 
     // Clears the current view only after preserving both the owned activity

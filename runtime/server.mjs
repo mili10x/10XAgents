@@ -99,10 +99,10 @@ export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,
         let data;
         if(typeof action!=='string')throw new ActionError('Invalid action',400);
         if(action.startsWith('access_')){
-          const operation=action==='access_test'?'test_connection':action==='access_credential_types'?'list_site_credentials':action.slice(7);
+          const operation=action==='access_test'?'test_connection':action==='access_credential_types'?'list_site_credentials':action==='access_site_metadata'?'get_site_metadata':action.slice(7);
           const run=()=>access.action(input);
           if(Object.hasOwn(operations,operation)){
-            data=await observe(operation,{site_id:input.siteId,remote_path:input.remotePath,service:input.service,module:input.module,function:input.function},run);
+            data=await observe(operation,{site_id:input.siteId,remote_path:input.remotePath,service:input.service,operation:input.operation,module:input.module,function:input.function},run);
           }else data=await run();
         }
         else if(action.startsWith('api_'))data=await apiAction(input);
@@ -117,7 +117,7 @@ export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,
         return send(200,{ok:true,data});
       }
       if(req.method!=='GET')return send(405,{ok:false,error:'Method not allowed'});
-      if(url.pathname==='/api/state')return send(200,{ok:true,version:'0.4.2',mode:'access-center',projects:projects.list()});
+      if(url.pathname==='/api/state')return send(200,{ok:true,version:'0.4.3',mode:'access-center',projects:projects.list()});
       if(url.pathname==='/api/projects')return send(200,{ok:true,data:await observe('list_projects',{},()=>({projects:projects.list()}))});
       if(url.pathname==='/api/project-context'){
         const id=url.searchParams.get('id');

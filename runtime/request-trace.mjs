@@ -9,12 +9,14 @@ const writer=randomUUID(), uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const name=value=>typeof value==='string' && /^[\p{L}\p{N}\u200c_ .()/-]{1,64}$/u.test(value)?value:null;
 export const validId=value=>typeof value==='string' && uuid.test(value);
 export const operations={
+  get_status:'وضعیت مرکز دسترسی',list_activity:'خواندن خط زمانی',list_api_connections:'فهرست اتصال‌های API',get_site_metadata:'خواندن فرادادهٔ سایت',
   list_projects:'فهرست پروژه‌ها',get_project_context:'خواندن اطلاعات پروژه',list_site_credentials:'خواندن نوع اعتبارنامه‌ها',
   list_sites:'فهرست سایت‌ها',get_site:'خواندن مشخصات سایت',test_connection:'آزمون اتصال',ftp_list:'فهرست پوشه',
   ftp_read:'خواندن فایل',ftp_write:'نوشتن فایل',ftp_upload:'ارسال فایل',ftp_download:'دریافت فایل',
   ftp_delete:'حذف از هاست',ftp_mkdir:'ساخت پوشه',cpanel_call:'درخواست cPanel'
 };
 function resourceFor(operation,args){
+  if(operation==='get_site_metadata')return ['cpanel.domain','database.schema','database.privileges'].includes(args?.operation)?args.operation:null;
   if(operation==='get_project_context')return name(args?.project_id);
   if(operation==='test_connection')return ['ftp','cpanel'].includes(args?.service)?args.service:null;
   if(operation==='cpanel_call')return name(args?.module)&&name(args?.function)?name(args.module+'.'+args.function):null;
