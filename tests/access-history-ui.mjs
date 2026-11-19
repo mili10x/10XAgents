@@ -5,14 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
-import {Orchestrator} from '../runtime/orchestrator.mjs';
 import {startServer} from '../runtime/server.mjs';
 const require=createRequire(import.meta.url),{chromium}=require('playwright');
 const uiRoot=fileURLToPath(new URL('../UI/',import.meta.url));
 
 test('authenticated browser can page history and preserve local project path',async()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'tenx-history-ui-'));
-  const core=new Orchestrator({dataRoot:root,engine:{listAccounts:()=>[],close:async()=>{}},refreshInterval:0});
   const backend={owner:'10XAgents',mode:'in_process',version:'fixture',pid:123};
   const entries=Array.from({length:205},(_,i)=>({id:String(i),at:'2026-01-01T00:00:00',type:'info',message:`event ${i}`,siteId:'fixture'}));
   const accessClient={async listSites(){return {backend,sites:[{id:'fixture',name:'Fixture',localPath:'C:\\fixture-project',remotePath:'/',ftp:{},services:{},credentials:{}}]};},
@@ -30,23 +28,33 @@ test('authenticated browser can page history and preserve local project path',as
     }};
   let app,browser;
   try{
-    app=await startServer({dataRoot:root,orchestrator:core,accessClient,uiRoot});
-    browser=await chromium.launch({channel:'chrome',headless:true,args:['--no-proxy-server']});
+    app=await startServer({dataRoot:root,accessClient,uiRoot});
+    browser=await chromium.launch({channel:'msedge',headless:true,args:['--no-proxy-server']});
     const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
-    await page.goto(app.launch.url);await page.locator('[data-view="access"]').click();
+    await page.goto(app.launch.url);
     await page.locator('[data-act="access-refresh"]').click();await page.getByText('Fixture',{exact:true}).first().waitFor();
-    await page.locator('[data-act="access-history"]').click();await page.getByText('event 0',{exact:true}).waitFor();
+    await page.locator('details.action-menu:not([open]) > summary').click();await page.locator('[data-act="access-history"]').click();await page.getByText('event 0',{exact:true}).waitFor();
     await page.locator('[data-act="access-history-page"]').click();await page.getByText('event 100',{exact:true}).waitFor();
     await page.locator('[data-act="access-clear-history"]').click();await page.locator('#access-clear-confirm').fill('CLEAR');await page.locator('[data-act="access-clear-history-confirm"]').click();await page.getByText(/پشتیبان نگهداری شد/).waitFor();
     await page.locator('[data-act="close"]').first().click();
     await page.locator('[data-act="access-edit"]').first().click();assert.equal(await page.locator('#access-local').inputValue(),'C:\\fixture-project');
     await page.locator('#access-ssh-host').fill('ssh.fixture.invalid');await page.locator('#access-ssh-user').fill('fixture-user');await page.locator('#access-db-host').fill('db.fixture.invalid');await page.locator('#access-db-user').fill('fixture-user');await page.locator('#access-db-name').fill('fixture-db');await page.locator('[data-act="access-save"]').click();
     await page.locator('[data-act="access-credentials"]').click();await page.getByText('10XAgents:fixture:ssh').waitFor();await page.locator('[data-act="access-credential-new"]').click();await page.locator('#credential-kind').fill('custom');await page.locator('#credential-secret').fill('fixture-only-secret');await page.locator('[data-act="access-credential-save"]').click();
-    await page.locator('[data-act="access-network"]').click();await page.selectOption('#access-network-adapter','nic-fixture');await page.locator('[data-act="access-network-save"]').click();
-    await page.locator('[data-act="access-legacy-sites"]').click();await page.getByText(/old-project/).first().waitFor();await page.locator('[data-act="close"]').first().click();
-    await page.locator('[data-act="access-import-history"]').click();await page.getByText(/یک کپی از تاریخچه/).waitFor();
+    await page.locator('details.action-menu:not([open]) > summary').click();await page.locator('[data-act="access-network"]').click();await page.selectOption('#access-network-adapter','nic-fixture');await page.locator('[data-act="access-network-save"]').click();
+    await page.locator('details.action-menu:not([open]) > summary').click();await page.locator('[data-act="access-legacy-sites"]').click();await page.getByText(/old-project/).first().waitFor();await page.locator('[data-act="close"]').first().click();
+    await page.locator('details.action-menu:not([open]) > summary').click();await page.locator('[data-act="access-import-history"]').click();await page.getByText(/یک کپی از تاریخچه/).waitFor();
     await page.locator('[data-act="close"]').first().click();await page.setViewportSize({width:320,height:700});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'Access screen must fit a 320px viewport');
+    await page.getByRole('link',{name:'اطلاعات پروژه‌ها'}).click();
+    await page.getByRole('button',{name:'پروژه جدید'}).click();
+    await page.locator('#project-name').fill('Fixture catalog');
+    await page.locator('#project-path').fill(root);
+    await page.locator('[name="siteId"]').selectOption('fixture');
+    await page.locator('[name="goal"]').fill('Fixture goal');
+    await page.locator('[data-act="project-save"]').click();
+    await page.locator('[data-act="project-edit"]').click();
+    assert.equal(await page.locator('[name="goal"]').inputValue(),'Fixture goal');
+    assert.equal(await page.locator('[name="siteId"]').inputValue(),'fixture');
     assert.deepEqual(errors,[]);
-  }finally{await browser?.close();if(app)await app.close();else await core.close();}
+  }finally{await browser?.close();if(app)await app.close();}
 });

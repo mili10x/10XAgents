@@ -20,7 +20,7 @@ test('absent, authenticated, stale, warming and ambiguous app sessions; concurre
       if(req.url==='/api/access/sites'&&req.headers.cookie===cookie){
         res.writeHead(ready?200:503);res.end(JSON.stringify({ok:ready,data:{backend:{owner:'10XAgents',mode:'in_process',pid:hostPid}}}));return;
       }
-      res.writeHead(403);res.end();
+      res.writeHead(req.url==='/api/access/identity'?404:403);res.end();
     });
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));servers.push(server);
     const origin='http://127.0.0.1:'+server.address().port;

@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {ActionError} from './orchestrator.mjs';
+import {AccessError as ActionError} from './access-client.mjs';
 
 export class NativeAccountsBridge {
   constructor(output=process.stdout,kind='account'){this.output=output;this.kind=kind;this.pending=new Map();this.closed=false;}

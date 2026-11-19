@@ -1,24 +1,19 @@
-// Deterministic transport fixtures; real host/chat acceptance is checked separately.
+// Deterministic transport fixtures; real host acceptance is checked separately.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {AccessClient,ACCESS_BRAIN_TOOLS} from '../runtime/access-client.mjs';
+import {AccessClient} from '../runtime/access-client.mjs';
 import {NativeAccountsBridge} from '../runtime/native-accounts-bridge.mjs';
 const backend={owner:'10XAgents',mode:'in_process',pid:123,version:'0.3.14.0',registry:'fixture/access/sites.json'};
 test('internal access tools expose the full guarded transfer surface without credential fields or unvalidated actions',async()=>{
   const calls=[],client=new AccessClient({nativeBridge:{async call(action,payload){calls.push({action,payload});if(action==='access_sites')return {backend,sites:[{id:'fixture',name:'Private fixture',services:{ftp:true,cpanel:true},credentials:{ftp:true,cpanel:true},ftp:{user:'hidden-user',password:'fixture-secret'},cpanel:{url:'https://fixture.invalid',username:'owner'},password:'fixture-secret'}]};if(action==='access_test')return {backend,success:false,message:'Fixture authentication failure'};if(action==='access_ftp_list')return {backend,success:true,count:1,items:[{name:'file.txt',path:'/file.txt',size:2,permissions:'rw-r--r--'}]};if(action==='access_ftp_read')return {backend,success:true,file:{remotePath:'/file.txt',content:'ok',bytes:2,sha256:'a'.repeat(64)}};if(action==='access_activity')return {backend,success:true,logs:[{id:'1',type:'success',message:'fixture'}]};if(action==='access_cpanel_call')return {backend,success:true,message:'uapi fixture',module:payload.module,function:payload.function,data:{status:1,data:{count:2}}};return {backend,success:true,message:'verified fixture',result:{remotePath:payload.remotePath||payload.destinationPath,bytes:2,sha256:'b'.repeat(64),verified:true,backupPath:'C:\\private\\backup.bak'},download:{exportPath:'C:\\private\\file.txt',bytes:2,sha256:'c'.repeat(64)}};}}});
-  const sites=await client.brain('tenx_access_sites',{});assert.equal(sites.backend.owner,'10XAgents');assert(!JSON.stringify(sites).includes('fixture-secret'));assert(!JSON.stringify(sites).includes('hidden-user'));
-  const site=await client.brain('tenx_access_site',{siteId:'fixture'});assert.equal(site.site.cpanel.username,'owner');assert(!JSON.stringify(site).includes('fixture-secret'));
-  const failed=await client.brain('tenx_access_test',{siteId:'fixture',service:'ftp'});assert.equal(failed.success,false);assert.match(failed.message,/authentication/);
-  const listed=await client.brain('tenx_access_list',{siteId:'fixture',remotePath:'public_html'});assert.equal(listed.count,1);assert.equal(listed.items[0].name,'file.txt');
-  const read=await client.brain('tenx_access_read',{siteId:'fixture',remotePath:'/file.txt'});assert.equal(read.file.content,'ok');
-  const count=calls.length;await assert.rejects(client.brain('tenx_access_list',{siteId:'fixture',remotePath:'../private'}),/مسیر/);await assert.rejects(client.brain('tenx_access_write',{siteId:'fixture',remotePath:'/file.txt',content:'new'}),/تأیید صریح/);await assert.rejects(client.brain('tenx_access_test',{siteId:'fixture',service:'ftp',command:'curl'}),/Unsupported/);assert.equal(calls.length,count);
-  const written=await client.brain('tenx_access_write',{siteId:'fixture',remotePath:'/file.txt',content:'new',expectedSha256:'a'.repeat(64),confirm:true});assert.equal(written.result.verified,true);assert.equal(calls.at(-1).payload.expectedSha256,'a'.repeat(64));
-  await client.brain('tenx_access_delete',{siteId:'fixture',remotePath:'/file.txt',isDirectory:false,confirm:true});assert.equal(calls.at(-1).payload.confirmPath,'/file.txt');
-  await assert.rejects(client.brain('tenx_access_cpanel_call',{siteId:'fixture',module:'Fileman',function:'list_files',parameters:{dir:'/public_html'}}),/تأیید صریح/);
-  const uapi=await client.brain('tenx_access_cpanel_call',{siteId:'fixture',module:'Fileman',function:'list_files',parameters:{dir:'/public_html'},confirm:true});assert.equal(uapi.data.data.count,2);assert.equal(calls.at(-1).payload.confirmOperation,'Fileman.list_files');
-  assert.deepEqual(ACCESS_BRAIN_TOOLS.map(tool=>tool.name),['tenx_access_sites','tenx_access_site','tenx_access_test','tenx_access_list','tenx_access_read','tenx_access_activity','tenx_access_write','tenx_access_upload','tenx_access_download','tenx_access_mkdir','tenx_access_copy','tenx_access_move','tenx_access_delete','tenx_access_cpanel_call']);
-  await assert.rejects(new AccessClient({nativeBridge:{call:async()=>({sites:[]})}}).listSites(),/هستهٔ داخلی/);
+  const sites=await client.listSites();
+  assert.equal(sites.backend.owner,'10XAgents');assert(!JSON.stringify(sites).includes('fixture-secret'));
+  const result=await client.action({action:'access_ftp_list',siteId:'fixture',remotePath:'/'});
+  assert.equal(result.items[0].name,'file.txt');
+  await assert.rejects(client.action({action:'access_cpanel_call',siteId:'fixture',module:'Test',function:'example'}));
+  assert.equal(calls.length,2);
 });
+
 test('access transport correlates its own host messages and reports its own service on close',async()=>{
   const sent=[],bridge=new NativeAccountsBridge({write:line=>sent.push(JSON.parse(line))},'access'),request=bridge.call('access_sites');
   const id=sent[0].id;assert.equal(sent[0].type,'tenx:access_request');assert.equal(bridge.receive(JSON.stringify({id,type:'tenx:account_result',ok:true,data:{fake:true}})),false);assert(bridge.receive(JSON.stringify({id,type:'tenx:access_result',ok:true,data:{backend}})));assert.equal((await request).backend.owner,'10XAgents');

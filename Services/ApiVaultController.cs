@@ -54,25 +54,6 @@ public static class ApiVaultController
         }
     }
 
-    private static bool Zero(JToken? value) => decimal.TryParse(value?.ToString(), NumberStyles.Float,
-        CultureInfo.InvariantCulture, out var amount) && amount == 0;
-
-    private static bool Free(JToken model)
-    {
-        var pricing = model["pricing"];
-        return pricing is JObject prices && Zero(pricing["prompt"]) && Zero(pricing["completion"])
-            && prices.Properties().All(property => Zero(property.Value));
-    }
-
-    private static async Task<JToken[]> FreeModelsAsync(string key, (string Provider, string BaseUrl, bool FreeOnly) connection)
-    {
-        var data = await SendAsync(Request(HttpMethod.Get, "models", key, connection.BaseUrl));
-        return (data["data"] as JArray ?? new JArray()).Where(model => (!connection.FreeOnly || Free(model))
-            && (model["architecture"]?["input_modalities"] is not JArray input || input.Any(x => x.ToString() == "text"))
-            && (model["architecture"]?["output_modalities"] is not JArray output || output.Any(x => x.ToString() == "text")))
-            .ToArray();
-    }
-
     public static async Task<object> HandleAsync(string? action, JObject payload)
     {
         if (action == "api_status")
@@ -91,14 +72,8 @@ public static class ApiVaultController
         if (action == "api_select_key") return Store.Select(payload["keyId"]?.ToString() ?? "");
         var selectedKeyId = Store.SelectedId(payload["keyId"]?.ToString());
         var connection = Store.Connection(selectedKeyId);
-        if(connection.Provider=="cline-cli") {
-            if(action!="api_models")throw new InvalidDataException("این حساب از مسیر رسمی Cline CLI اجرا می‌شود؛ کلید API عمومی مصرف نمی‌شود.");
-            const string source="https://api.cline.bot/api/v1/ai/cline/recommended-models";
-            var catalog=await SendAsync(new HttpRequestMessage(HttpMethod.Get,source));
-            if(catalog["free"] is not JArray free)throw new InvalidDataException("ساختار فهرست رایگان Cline تغییر کرده است؛ مدلی انتخاب نشد.");
-            return new {provider="cline-cli",source,readAt=DateTimeOffset.UtcNow.ToString("O"),freeOnly=true,
-                models=free.Select(model=>new {id=model["id"]?.ToString(),name=model["name"]?.ToString(),free=true,inputModalities=new[]{"text"},supportedParameters=new[]{"tools"},toolTransport="host-json"}).Where(model=>!string.IsNullOrEmpty(model.id)).ToArray()};
-        }
+        if(connection.Provider=="cline-cli")
+            throw new InvalidDataException("ورود این اتصال در Cline CLI مدیریت می‌شود.");
         var storedKey = Store.ReadSecret(selectedKeyId);
         if (action == "api_test")
         {
@@ -107,46 +82,6 @@ public static class ApiVaultController
             return new { connected = true, provider = connection.Provider, isFreeTier = response["data"]?["is_free_tier"]?.Value<bool>(),
                 limitRemaining=response["data"]?["limit_remaining"]?.Value<decimal?>(),limit=response["data"]?["limit"]?.Value<decimal?>(),rateLimit=response["data"]?["rate_limit"] };
         }
-        if (action == "api_models")
-        {
-            var models = await FreeModelsAsync(storedKey, connection);
-            return new { provider = connection.Provider, readAt = DateTimeOffset.UtcNow.ToString("O"),
-                freeOnly=connection.FreeOnly, models = models.Select(model => new { apiFormat="openai-chat-completions", toolSupport=model["supported_parameters"] is JArray ? "declared" : "unknown", free=Free(model), id = model["id"]?.ToString(), name = model["name"]?.ToString(),
-                    contextLength = model["context_length"]?.Value<int?>(),
-                    huggingFaceId = model["hugging_face_id"]?.ToString(),
-                    inputModalities = model["architecture"]?["input_modalities"],
-                    supportedParameters = model["supported_parameters"] }).Where(model => !string.IsNullOrEmpty(model.id))
-                    .OrderBy(model => model.name, StringComparer.OrdinalIgnoreCase).ToArray() };
-        }
-        if (action == "api_complete")
-        {
-            var modelId = payload["model"]?.ToString() ?? "";
-            var prompt = payload["prompt"]?.ToString().Trim() ?? "";
-            var messages = payload["messages"] as JArray;
-            if (modelId.Length is < 2 or > 200 || (messages == null && prompt.Length < 1))
-                throw new InvalidDataException("مدل یا متن درخواست معتبر نیست.");
-            var models = await FreeModelsAsync(storedKey, connection);
-            if (!models.Any(model => model["id"]?.ToString() == modelId))
-                throw new InvalidDataException("این مدل اکنون در فهرست مجاز مدل‌های همین سرویس نیست؛ درخواست ارسال نشد.");
-            var body = new JObject { ["model"] = modelId,
-                ["messages"] = messages ?? new JArray(new JObject { ["role"] = "user", ["content"] = prompt }) };
-            if(connection.Provider=="openrouter")body["provider"]=new JObject { ["require_parameters"] = true, ["max_price"] = new JObject { ["prompt"] = 0, ["completion"] = 0 } };
-            if (payload["tools"] is JArray tools && tools.Count > 0) body["tools"] = tools;
-            var request = Request(HttpMethod.Post, "chat/completions", storedKey, connection.BaseUrl);
-            request.Content = new StringContent(body.ToString(Formatting.None), Encoding.UTF8, "application/json");
-            var response = await SendAsync(request);
-            if (payload.Value<bool?>("verifyModel") == true && response.Value<string>("model") != modelId)
-                throw new InvalidDataException("The hosting task provider did not confirm the exact approved model.");
-            var answer = response["choices"]?.FirstOrDefault()?["message"]?["content"]?.ToString() ?? "";
-            var message = response["choices"]?.FirstOrDefault()?["message"];
-            if (string.IsNullOrWhiteSpace(answer) && !(message?["tool_calls"] is JArray calls && calls.Count > 0))
-                throw new InvalidDataException("سرویس پاسخی برنگرداند؛ نتیجهٔ موفق ثبت نشد. finish_reason="+(response["choices"]?.FirstOrDefault()?["finish_reason"]?.ToString()??"missing")+"; choices="+(response["choices"] as JArray)?.Count+"; request="+response["id"]?.ToString());
-            return new { provider = connection.Provider, model = modelId, text = answer,
-                message, finishReason = response["choices"]?.FirstOrDefault()?["finish_reason"]?.ToString(),
-                promptTokens = response["usage"]?["prompt_tokens"]?.Value<int?>(),
-                completionTokens = response["usage"]?["completion_tokens"]?.Value<int?>(),
-                completedAt = DateTimeOffset.UtcNow.ToString("O") };
-        }
-        throw new InvalidDataException("عملیات مخزن API مجاز نیست.");
+        throw new InvalidDataException("عملیات مخزن API معتبر نیست.");
     }
 }

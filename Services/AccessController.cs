@@ -49,6 +49,13 @@ public static class AccessController
 
     public static async Task<object> HandleAsync(string? action, JObject payload)
     {
+        if (action=="access_identity") return new {backend=Backend()};
+
+        if (action=="access_site")
+        {
+            var site=SiteManager.GetSite(Required(payload,"siteId"));
+            return new {backend=Backend(),site=site==null?null:Summary(site)};
+        }
         if (action=="access_sites")
             return new {readAt=DateTimeOffset.UtcNow.ToString("O"),backend=Backend(),sites=SiteManager.GetAllSites().Values.OrderBy(s=>s.Id,StringComparer.OrdinalIgnoreCase).Select(Summary).ToArray()};
 
@@ -107,6 +114,15 @@ public static class AccessController
         string id=Required(payload,"siteId");
         if (SiteManager.GetSite(id)==null && action!="access_save_site")
             throw new InvalidDataException("سایت پیدا نشد.");
+
+        if (action=="access_credential_types")
+        {
+            string prefix=$"10XAgents:{id}:";
+            var credentials=WindowsCredentialManager.ListCredentials(prefix)
+                .Where(c=>c.TargetName.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))
+                .Select(c=>new {kind=c.TargetName[prefix.Length..],lastWritten=c.LastWritten}).ToArray();
+            return new {success=true,backend=Backend(),credentials};
+        }
 
         if (action=="access_test")
         {

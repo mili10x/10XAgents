@@ -9,8 +9,8 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>10XAgents</AssemblyName>
     <RootNamespace>TenXMultiSpace</RootNamespace>
-    <Version>0.3.27</Version>
-    <Product>10XAgents - Private Agent Workspace</Product>
+    <Version>0.4.0</Version>
+    <Product>10XAgents - Private Access Center</Product>
     <Company>10X Ecosystem (Milad Mahmoudi)</Company>
     <ApplicationIcon>app-icon.ico</ApplicationIcon>
   </PropertyGroup>
@@ -29,13 +29,13 @@
     <None Update="app-icon.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
-    <None Update="UI\**\*">
+    <None Update="UI\index.html;UI\styles.css;UI\app-icon.png;UI\app.js">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>
 
   <ItemGroup>
-    <None Update="runtime\**\*.mjs"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory><CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory></None>
+    <None Update="runtime\server.mjs;runtime\access-client.mjs;runtime\native-accounts-bridge.mjs;runtime\access-mcp.mjs;runtime\project-registry.mjs"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory><CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory></None>
   </ItemGroup>
   <ItemGroup>
     <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="8.0.29" />
