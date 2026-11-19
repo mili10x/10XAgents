@@ -35,14 +35,10 @@
   const n = value => Number(value || 0).toLocaleString('fa-IR');
   const arr = value => Array.isArray(value) ? value : [];
   const date = value => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('fa-IR', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tehran' }) : '—';
-  let access = {status:'unread',sites:[],error:'',readAt:null},accessSelected='',accessPath='',accessListing=null,accessTest=null,accessProof=null;
+  let access = {status:'unread',sites:[],error:'',readAt:null},accessSelected='',accessTest=null;
   const apiVault={status:'unread',configured:false,keys:[],activeKeyId:null,error:''};
   const btn = (label, action, icon = 'plus', extra = '', blocked = false, attrs = '') => `<button type="button" class="btn ${extra}" data-act="${esc(action)}" ${blocked ? 'disabled' : ''} ${attrs}>${ico(icon)}${esc(label)}</button>`;
   const protocolLabel = value => ({auto:'FTP/FTPS خودکار',ftp:'FTP معمولی','ftps-explicit':'FTPS صریح','ftps-implicit':'FTPS ضمنی',sftp:'SFTP'})[value] || 'FTP/FTPS خودکار';
-  const remoteJoin = (base,name) => `${String(base||'').replace(/\/+$/,'')}/${String(name||'').replace(/^\/+/,'')}`.replace(/\/{2,}/g,'/');
-  const remoteParent = value => {const path=String(value||'/').replace(/\/+$/,'');const index=path.lastIndexOf('/');return index<=0?'/':path.slice(0,index);};
-  const editableRemote = name => ['php','html','htm','css','js','mjs','cjs','ts','tsx','jsx','json','xml','txt','md','sql','ini','yaml','yml','conf','env','htaccess','gitignore'].includes(String(name||'').toLowerCase().split('.').pop());
-  const accessProofText = proof => !proof?'':proof.download?`دانلود محلی · ${n(proof.download.bytes)} بایت · SHA-256 ${proof.download.sha256} · ${proof.download.exportPath}`:proof.result?`${proof.result.verified?'readback تأیید شد':'readback تأیید نشد'} · ${n(proof.result.bytes)} بایت · SHA-256 ${proof.result.sha256}${proof.result.backupPath?' · پشتیبان: '+proof.result.backupPath:''}${proof.result.rolledBack?' · نسخهٔ قبلی بازگردانی شد':''}`:proof.message||'';
   const errorSlot = () => '<p id="form-error" class="error" role="alert"></p>';
   function toast(message) {
     const el = document.getElementById('toast'); el.textContent = message; el.classList.add('visible');
@@ -59,31 +55,22 @@
       const result=await response.json();
       if(!response.ok||result?.ok!==true||!Array.isArray(result.data?.sites))throw new Error(result?.error||'فهرست هستهٔ داخلی دسترسی‌ها معتبر نبود.');
       access={status:'read',sites:result.data.sites,error:'',readAt:result.data.readAt,backend:result.data.backend};
-      if(!access.sites.some(site=>site.id===accessSelected)){accessSelected=access.sites[0]?.id||'';accessPath=access.sites[0]?.remotePath||'';accessListing=null;accessTest=null;}
+      if(!access.sites.some(site=>site.id===accessSelected)){accessSelected=access.sites[0]?.id||'';accessTest=null;}
     } catch(error){access={...access,status:'error',error:error.message||'ارتباط با هستهٔ داخلی دسترسی‌های 10XAgents برقرار نشد.'};}
     render();
-  }
-  async function readAccessPath(path=accessPath){
-    accessPath=path||'/';
-    accessListing=await requestAction('access_ftp_list',{siteId:accessSelected,remotePath:accessPath});
-    render();
-    return accessListing;
   }
   function accessView() {
     const site=access.sites.find(item=>item.id===accessSelected);
     const credential=(enabled,stored)=>!enabled?'تعریف نشده':stored?'<span class="state-pill green">ذخیره‌شده</span>':'<span class="state-pill amber">اعتبارنامه ندارد</span>';
-    const rows=access.sites.map(item=>`<tr class="${item.id===accessSelected?'selected':''}"><td><strong>${esc(item.name)}</strong><small class="code-label" dir="ltr">${esc(item.domain||item.id)}</small><small>${esc(protocolLabel(item.ftp?.protocol))}</small></td><td>${credential(item.services?.ftp,item.credentials?.ftp)}</td><td>${credential(item.services?.cpanel,item.credentials?.cpanel)}</td><td><div class="controls-row">${btn('انتخاب سایت','access-select','folder','small',false,`data-site-id="${esc(item.id)}"`)}${btn('ویرایش','access-edit','edit','small',false,`data-site-id="${esc(item.id)}"`)}</div></td></tr>`).join('');
-    const listing=accessListing?.siteId===accessSelected?accessListing:null,test=accessTest?.siteId===accessSelected?accessTest:null;
-    const breadcrumbs=accessPath.split('/').filter(Boolean).map((part,index,parts)=>`<button type="button" data-act="access-folder" data-access-path="/${esc(parts.slice(0,index+1).join('/'))}">${esc(part)}</button>`).join('<span>/</span>');
-    const files=listing?.success?`<div class="data-scroll access-files"><table class="data-table"><thead><tr><th>نام</th><th>نوع</th><th>اندازه</th><th>تغییر</th><th>عملیات</th></tr></thead><tbody>${listing.items.map(item=>`<tr><td><button type="button" class="cell-link" data-act="${item.directory?'access-folder':'access-file-edit'}" data-access-path="${esc(item.path)}" data-access-name="${esc(item.name)}">${ico(item.directory?'folder':'doc')}<span dir="auto">${esc(item.name)}</span></button></td><td>${item.directory?'پوشه':'فایل'}</td><td>${item.directory?'—':n(item.size)}</td><td dir="ltr">${esc(item.modified||'—')}</td><td><div class="controls-row access-row-actions">${item.directory?'':btn(editableRemote(item.name)?'ویرایش':'خواندن','access-file-edit','edit','small',false,`data-access-path="${esc(item.path)}" data-access-name="${esc(item.name)}"`)+btn('دانلود','access-download','doc','small',false,`data-access-path="${esc(item.path)}"`)+btn('کپی/انتقال','access-transfer','link','small',false,`data-access-path="${esc(item.path)}" data-access-name="${esc(item.name)}"`)}${btn('حذف','access-delete','trash','small danger',false,`data-access-path="${esc(item.path)}" data-directory="${item.directory}" data-access-name="${esc(item.name)}"`)}</div></td></tr>`).join('')}</tbody></table></div>${listing.truncated?'<p class="source-note">فقط ۵۰۰ مورد نخست نمایش داده شد.</p>':''}`:listing?`<p class="error" role="alert">${esc(listing.message||'خواندن پوشه ناموفق بود.')}</p>`:'';
+    const rows=access.sites.map(item=>`<tr class="${item.id===accessSelected?'selected':''}"><td><strong>${esc(item.name)}</strong><small dir="ltr">${esc(item.domain||item.id)}</small></td>${['ftp','cpanel','ssh','database'].map(kind=>'<td>'+credential(item.services?.[kind],item.credentials?.[kind])+'</td>').join('')}<td><div class="controls-row">${btn('انتخاب سایت','access-select','folder','small',!!pending,'data-site-id="'+esc(item.id)+'"')}${btn('ویرایش','access-edit','edit','small',!!pending,'data-site-id="'+esc(item.id)+'"')}</div></td></tr>`).join('');
+    const test=accessTest?.siteId===accessSelected?accessTest:null;
     return `${head('دسترسی‌ها','سایت‌ها و اعتبارنامه‌ها در هستهٔ خود 10XAgents مدیریت می‌شوند؛ رمزها در Windows Credential Manager می‌مانند.',btn('تازه‌خوانی','access-refresh','refresh','primary',access.status==='loading')+btn('سایت جدید','access-new','plus','',!!pending)+btn('مخزن اعتبارنامه','access-credentials','lock','',!!pending)+`<details class="action-menu"><summary>ابزارها و سابقه</summary><div>${btn('مسیر اتصال','access-network','link','',!!pending)}${btn('تنظیمات قدیمی','access-legacy-sites','doc','',!!pending)}${btn('انتقال تاریخچهٔ 10xAccess','access-import-history','doc','',!!pending)}${btn('همهٔ رویدادها','access-history','activity','',!!pending)}</div></details>`)}
       ${access.backend?`<p class="source-note">هستهٔ داخلی 10XAgents · نسخهٔ ${esc(access.backend.version)} · اعتبارنامه‌های مستقل ویندوز</p>`:''}
       ${access.status==='error'?`<div class="connection-alert" role="alert">${esc(access.error)}</div>`:''}
       ${access.status==='loading'?'<p class="source-note">در حال خواندن از هستهٔ دسترسی 10XAgents…</p>':''}
       ${access.status==='unread'?'<p class="source-note">فهرست سایت‌ها هنوز خوانده نشده است.</p>':''}
-      ${access.status==='read'?section('سایت‌های متصل',access.sites.length,access.sites.length?`<div class="data-scroll"><table class="data-table"><thead><tr><th>سایت</th><th>انتقال فایل</th><th>cPanel</th><th>جزئیات</th></tr></thead><tbody>${rows}</tbody></table></div>`:empty('سایتی هنوز تعریف نشده است.')):''}
-      ${site?section('هاب فایل‌های هاست',null,`<div class="access-detail"><div class="access-hub-head"><p><strong>${esc(site.name)}</strong> <span dir="ltr">${esc(site.domain||site.id)}</span> · ${esc(protocolLabel(site.ftp?.protocol))}</p><div class="controls-row">${btn('بررسی '+protocolLabel(site.ftp?.protocol),'access-test','refresh','small',!!pending||!site.services?.ftp,`data-service="ftp"`)}${btn('بررسی cPanel','access-test','refresh','small',!!pending||!site.services?.cpanel,`data-service="cpanel"`)}${btn('cPanel UAPI','access-cpanel','code','small',!!pending||!site.services?.cpanel)}</div></div>${test?`<p class="${test.success?'source-note':'error'}" role="status">${test.success?'اتصال برقرار شد':'اتصال ناموفق بود'} · ${esc(test.message)} · ${date(test.checkedAt)}</p>`:''}<label class="access-path-label" for="access-path">مسیر پوشهٔ انتقال</label><div class="controls-row access-path-row"><input id="access-path" class="access-path-input" dir="ltr" value="${esc(accessPath)}" placeholder="${esc(site.remotePath||'/')}" aria-label="مسیر پوشهٔ انتقال">${btn('بازکردن','access-list','folder','small',!!pending||!site.services?.ftp)}${btn('پیش‌فرض','access-default','refresh','small',!!pending||!site.services?.ftp)}</div><nav class="access-breadcrumb" aria-label="مسیر هاست"><button type="button" data-act="access-folder" data-access-path="/">ریشه</button>${breadcrumbs?'<span>/</span>'+breadcrumbs:''}</nav><div class="controls-row access-toolbar">${btn('بالا','access-up','chevron','small',!!pending||accessPath==='/')}${btn('فایل جدید','access-new-file','doc','small',!!pending)}${btn('پوشه جدید','access-mkdir','plus','small',!!pending)}${btn('آپلود','access-upload','plus','small primary',!!pending)}${btn('رویدادها','access-activity','activity','small',!!pending)}</div>${listing?`<p class="source-note">${esc(listing.message||'')} · ${date(listing.readAt)}${listing.success?' · '+n(listing.count)+' مورد':''}</p>`:''}${accessProof?`<p class="access-proof ${accessProof.success===false?'error':'source-note'}" role="status">${esc(accessProof.message||'')}${accessProofText(accessProof)?' · '+esc(accessProofText(accessProof)):''}</p>`:''}${files}</div>`) : ''}
-      ${helpDetails('نوشتن و آپلود ابتدا از نسخهٔ قبلی پشتیبان می‌گیرند و سپس همان فایل را دوباره از هاست می‌خوانند؛ فقط تطابق SHA-256 به‌عنوان موفقیت نمایش داده می‌شود.','دربارهٔ انتقال')}`;
+      ${access.status==='read'?section('سایت‌های متصل',access.sites.length,access.sites.length?`<div class="data-scroll"><table class="data-table"><thead><tr><th>سایت</th><th>انتقال فایل</th><th>cPanel</th><th>SSH</th><th>دیتابیس</th><th>جزئیات</th></tr></thead><tbody>${rows}</tbody></table></div>`:empty('سایتی هنوز تعریف نشده است.')):''}
+      ${site?section(site.name,null,`<div class="access-hub-head"><p dir="ltr">${esc(site.domain||site.id)} · ${esc(protocolLabel(site.ftp?.protocol))}</p><div class="controls-row">${btn('بررسی اتصال فایل','access-test','refresh','small',!!pending||!site.services?.ftp,'data-service="ftp"')}${btn('بررسی اتصال cPanel','access-test','refresh','small',!!pending||!site.services?.cpanel,'data-service="cpanel"')}${btn('رویدادهای سایت','access-activity','activity','small',!!pending)}</div></div>${test?'<p role="status" class="'+(test.success?'source-note':'error')+'">'+esc(test.message||'')+'</p>':''}`):''}`;
   }
   async function readApiVault() {
 
@@ -155,22 +142,6 @@
       <p class="source-note wide">رمز، عبارت عبور کلید یا توکن در فایل سایت‌ها ذخیره نمی‌شود و پس از ذخیره در فرم نمایش داده نمی‌شود.</p>${errorSlot()}
     </form>`,`${site?btn('حذف پروفایل سایت','access-site-delete','trash','danger',!!pending,`data-site-id="${esc(site.id)}"`):''}${btn('انصراف','close','close')}${btn('ذخیرهٔ سایت','access-save','check','primary')}`);
   }
-  function accessEditorModal(file,{create=false}={}){
-    const path=file?.remotePath||remoteJoin(accessPath,'new-file.txt'),name=path.split('/').filter(Boolean).pop()||'فایل';
-    showModal(create?'فایل جدید':'ویرایش فایل',`<form id="access-editor-form" data-expected-sha="${esc(create?'absent':file?.sha256||'')}" class="form-grid"><div class="field wide"><label for="access-editor-path">مسیر دقیق روی هاست</label><input id="access-editor-path" name="remotePath" dir="ltr" required maxlength="512" value="${esc(path)}" ${create?'':'readonly'}></div><div class="field wide"><div class="access-editor-meta"><span>${esc(name)}</span><span>${create?'فایل هنوز ساخته نشده است':`${n(file?.bytes)} بایت · SHA-256 ${esc(file?.sha256||'—')}`}</span></div><label for="access-editor-content">محتوا</label><textarea id="access-editor-content" class="access-editor" name="content" dir="ltr" rows="20" spellcheck="false">${esc(file?.content||'')}</textarea><p class="source-note">ذخیره فقط وقتی انجام می‌شود که نسخهٔ روی هاست از زمان بازشدن این ویرایشگر تغییر نکرده باشد. سپس backup و readback انجام می‌شود.</p></div>${errorSlot()}</form>`,`${btn('انصراف','close','close')}${btn('ذخیره امن روی هاست','access-editor-save','check','primary',!!pending)}`);
-  }
-  function accessUploadModal(){
-    showModal('آپلود فایل',`<form id="access-upload-form" class="form-grid"><div class="field wide"><label for="access-upload-local">فایل محلی</label><div class="path-picker"><input id="access-upload-local" name="localPath" dir="ltr" required maxlength="2048" autocomplete="off">${btn('انتخاب فایل','pick-file','doc','',!window.chrome?.webview,`data-target="access-upload-local"`)}</div></div><div class="field wide"><label for="access-upload-remote">مسیر دقیق مقصد روی هاست</label><input id="access-upload-remote" name="remotePath" dir="ltr" required maxlength="512" value="${esc(remoteJoin(accessPath,'file.ext'))}"><p class="source-note">اگر مقصد وجود داشته باشد، قبل از جایگزینی نسخهٔ فعلی پشتیبان گرفته می‌شود؛ موفقیت فقط بعد از readback و تطابق SHA-256 ثبت می‌شود.</p></div>${errorSlot()}</form>`,`${btn('انصراف','close','close')}${btn('آپلود و بررسی','access-upload-confirm','check','primary',!!pending)}`);
-  }
-  function accessMkdirModal(){
-    showModal('پوشه جدید',`<form id="access-mkdir-form" class="form-grid"><div class="field wide"><label for="access-mkdir-path">مسیر پوشه روی هاست</label><input id="access-mkdir-path" name="remotePath" dir="ltr" required maxlength="512" value="${esc(remoteJoin(accessPath,'new-folder'))}"><p class="source-note">پس از ساخت، وجود پوشه با فهرست مجدد والد بررسی می‌شود.</p></div>${errorSlot()}</form>`,`${btn('انصراف','close','close')}${btn('ساخت پوشه','access-mkdir-confirm','plus','primary',!!pending)}`);
-  }
-  function accessTransferModal(path,name){
-    showModal('کپی یا انتقال فایل',`<form id="access-transfer-form" data-source-path="${esc(path)}" class="form-grid"><div class="field wide"><label>فایل مبدأ</label><input dir="ltr" value="${esc(path)}" readonly></div><div class="field"><label for="access-transfer-mode">عملیات</label><select id="access-transfer-mode" name="mode"><option value="copy">کپی</option><option value="move">انتقال</option></select></div><div class="field wide"><label for="access-transfer-destination">مسیر کامل مقصد</label><input id="access-transfer-destination" name="destinationPath" dir="ltr" required maxlength="512" value="${esc(remoteJoin(accessPath,'copy-'+name))}"><p class="source-note">مقصد با hash readback بررسی می‌شود. در انتقال، مبدأ فقط بعد از تأیید مقصد و با backup حذف می‌شود.</p></div>${errorSlot()}</form>`,`${btn('انصراف','close','close')}${btn('اجرای امن','access-transfer-confirm','check','primary',!!pending)}`);
-  }
-  function accessDeleteModal(path,name,isDirectory){
-    showModal(`حذف ${isDirectory?'پوشهٔ خالی':'فایل'}`,`<form id="access-delete-form" data-remote-path="${esc(path)}" data-directory="${isDirectory}"><h3>${esc(name||path)}</h3><p>${isDirectory?'فقط پوشهٔ خالی حذف می‌شود.':'قبل از حذف، بایت‌های فعلی در پوشهٔ خصوصی backup برنامه ذخیره می‌شوند.'}</p><div class="field"><label for="access-delete-confirm">برای تأیید، همین مسیر را وارد کنید</label><input id="access-delete-confirm" name="confirmPath" dir="ltr" required value=""></div>${errorSlot()}</form>`,`${btn('انصراف','close','close')}${btn('حذف از هاست','access-delete-confirm','trash','danger',!!pending)}`);
-  }
   function accessSiteDeleteModal(siteId){
     const site=access.sites.find(item=>item.id===siteId);if(!site)return;
     showModal('حذف پروفایل سایت',`<form id="access-site-delete-form" data-site-id="${esc(siteId)}"><h3>${esc(site.name)}</h3><p>این کار فقط پروفایل محلی 10XAgents و اعتبارنامه‌های متعلق به آن را از Windows Credential Manager حذف می‌کند؛ هیچ فایل هاستی حذف نمی‌شود.</p><div class="field"><label for="access-site-delete-confirm">برای تأیید شناسهٔ سایت را وارد کنید</label><input id="access-site-delete-confirm" name="confirmSiteId" dir="ltr" required></div>${errorSlot()}</form>`,`${btn('انصراف','close','close')}${btn('حذف پروفایل','access-site-delete-confirm','trash','danger',!!pending)}`);
@@ -179,10 +150,6 @@
     const body=logs.length?`<div class="access-log-list">${logs.map(log=>`<article class="access-log ${esc(log.type)}"><time>${date(log.at)}</time><p>${esc(log.message)}</p></article>`).join('')}</div>`:empty('برای این سایت رویدادی ثبت نشده است.');
     const offset=Number(meta.offset)||0,total=Number(meta.total)||0,scope=meta.scope||'site';
     showModal('رویدادهای دسترسی',`<p class="source-note">${n(total)} رویداد · ${n(offset+1)} تا ${n(Math.min(offset+logs.length,total))}</p>${body}`,`${offset>0?btn('جدیدتر','access-history-page','chevron','',false,`data-offset="${Math.max(0,offset-100)}" data-scope="${scope}"`):''}${offset+logs.length<total?btn('قدیمی‌تر','access-history-page','chevron','',false,`data-offset="${offset+100}" data-scope="${scope}"`):''}${scope==='all'?btn('پاک‌کردن نمایش','access-clear-history','trash','danger',!!pending):''}${btn('بستن','close','close')}`);
-  }
-  function accessCpanelModal(result=null){
-    if(result){showModal(`نتیجهٔ cPanel · ${esc(result.module)}.${esc(result.function)}`,`<p class="${result.success?'source-note':'error'}">${esc(result.message||'')}</p><pre class="response-box" dir="ltr">${esc(JSON.stringify(result.data,null,2))}</pre>`,btn('بستن','close','close'));return;}
-    showModal('اجرای cPanel UAPI',`<form id="access-cpanel-form" class="form-grid"><div class="field"><label for="access-cpanel-module">ماژول</label><input id="access-cpanel-module" name="module" dir="ltr" required pattern="[A-Za-z][A-Za-z0-9_]{0,79}" maxlength="80" placeholder="Fileman"></div><div class="field"><label for="access-cpanel-function">تابع</label><input id="access-cpanel-function" name="function" dir="ltr" required pattern="[A-Za-z][A-Za-z0-9_]{0,79}" maxlength="80" placeholder="list_files"></div><div class="field wide"><label for="access-cpanel-parameters">پارامترها به‌شکل JSON ساده</label><textarea id="access-cpanel-parameters" name="parameters" dir="ltr" rows="7" spellcheck="false">{}</textarea></div><div class="field wide"><label for="access-cpanel-confirm">برای تأیید، Module.Function را دقیق وارد کنید</label><input id="access-cpanel-confirm" name="confirmOperation" dir="ltr" required><p class="source-note">UAPI عمومی می‌تواند وضعیت هاست را تغییر دهد. فقط همان ماژول و تابعی اجرا می‌شود که اینجا صریحاً تأیید می‌کنید؛ توکن cPanel نمایش داده نمی‌شود.</p></div>${errorSlot()}</form>`,`${btn('انصراف','close','close')}${btn('اجرای UAPI','access-cpanel-confirm','check','danger',!!pending)}`);
   }
   function formData(id) {
     const form = modal.querySelector(`#${id}`); if (!form || !form.reportValidity()) return null;
@@ -220,17 +187,6 @@
       window.chrome.webview.postMessage(JSON.stringify({action:'pick_folder',reqId}));
       const result=await promise; if(result.ok !== true)throw new Error(result.message || 'انتخاب پوشه انجام نشد.');
       const input=modal.querySelector('#'+targetId); if(input && typeof result.data?.path === 'string')input.value=result.data.path;
-    } catch(e) { const err=modal.querySelector('#form-error'); if(err)err.textContent=e.message; }
-  }
-  async function pickFile(targetId='access-upload-local') {
-    if (!window.chrome?.webview) { modal.querySelector('#'+targetId)?.focus(); return; }
-    const reqId=crypto.randomUUID();
-    const promise=new Promise((resolve,reject)=>{const timer=setTimeout(()=>{nativeRequests.delete(reqId);reject(new Error('انتخاب فایل پاسخ نداد. مسیر را دستی وارد کنید.'));},60000);nativeRequests.set(reqId,{resolve,reject,timer});});
-    try {
-      window.chrome.webview.postMessage(JSON.stringify({action:'pick_file',reqId}));
-      const result=await promise;if(result.ok!==true)throw new Error(result.message||'انتخاب فایل انجام نشد.');
-      const input=modal.querySelector('#'+targetId);if(input&&typeof result.data?.path==='string')input.value=result.data.path;
-      const remote=modal.querySelector('#access-upload-remote');if(remote&&result.data?.path)remote.value=remoteJoin(accessPath,result.data.path.split(/[\\/]/).pop());
     } catch(e) { const err=modal.querySelector('#form-error'); if(err)err.textContent=e.message; }
   }
   if (window.chrome?.webview) window.chrome.webview.addEventListener('message',event=>{
@@ -305,54 +261,16 @@
       picker.open=false;picker.querySelector('summary').focus();return;
     }
     if(action==='access-refresh'){await readAccessSites();return;}
-    if(action==='access-select'){const site=access.sites.find(item=>item.id===el.dataset.siteId);if(site){accessSelected=site.id;accessPath=site.remotePath||'';accessListing=null;accessTest=null;accessProof=null;render();}return;}
-    if(action==='access-default'){accessPath=access.sites.find(item=>item.id===accessSelected)?.remotePath||'';accessListing=null;render();return;}
+    if(action==='access-select'){const site=access.sites.find(item=>item.id===el.dataset.siteId);if(site){accessSelected=site.id;accessTest=null;render();}return;}
     if(action==='access-new'){accessModal();return;}
     if(action==='access-edit'){accessModal(el.dataset.siteId);return;}
     if(action==='access-save'){
       const f=formData('access-form');if(!f)return;
       const v=f.values,id=v.siteId.trim();
-      await formAction('access_save_site',{siteId:id,site:{name:v.name,domain:v.domain,localPath:v.localPath,remotePath:v.remotePath,ftp:{host:v.ftpHost,user:v.ftpUser,port:Number(v.ftpPort),protocol:v.ftpProtocol,password:v.ftpPassword,hostKeySha256:v.ftpHostKeySha256,privateKeyPath:v.ftpPrivateKeyPath,privateKeyPassphrase:v.ftpPrivateKeyPassphrase},cpanel:{url:v.cpanelUrl,username:v.cpanelUser,apiToken:v.cpanelToken},ssh:{host:v.sshHost,username:v.sshUser,port:Number(v.sshPort),privateKeyPath:v.sshKey,password:v.sshPassword},database:{host:v.dbHost,user:v.dbUser,name:v.dbName,port:Number(v.dbPort),password:v.dbPassword,useWpCli:access.sites.find(s=>s.id===id)?.database?.useWpCli!==false}}},()=>{closeModal();accessSelected=id;accessListing=null;accessTest=null;toast('سایت ذخیره شد.');});
+      await formAction('access_save_site',{siteId:id,site:{name:v.name,domain:v.domain,localPath:v.localPath,remotePath:v.remotePath,ftp:{host:v.ftpHost,user:v.ftpUser,port:Number(v.ftpPort),protocol:v.ftpProtocol,password:v.ftpPassword,hostKeySha256:v.ftpHostKeySha256,privateKeyPath:v.ftpPrivateKeyPath,privateKeyPassphrase:v.ftpPrivateKeyPassphrase},cpanel:{url:v.cpanelUrl,username:v.cpanelUser,apiToken:v.cpanelToken},ssh:{host:v.sshHost,username:v.sshUser,port:Number(v.sshPort),privateKeyPath:v.sshKey,password:v.sshPassword},database:{host:v.dbHost,user:v.dbUser,name:v.dbName,port:Number(v.dbPort),password:v.dbPassword,useWpCli:access.sites.find(s=>s.id===id)?.database?.useWpCli!==false}}},()=>{closeModal();accessSelected=id;accessTest=null;toast('سایت ذخیره شد.');});
       await readAccessSites();return;
     }
     if(action==='access-test'){accessTest=await requestAction('access_test',{siteId:accessSelected,service:el.dataset.service});render();return;}
-    if(action==='access-list'||action==='access-folder'){await readAccessPath(action==='access-folder'?el.dataset.accessPath||'/':accessPath);return;}
-    if(action==='access-up'){await readAccessPath(remoteParent(accessPath));return;}
-    if(action==='access-new-file'){accessEditorModal(null,{create:true});return;}
-    if(action==='access-file-edit'){
-      const data=await requestAction('access_ftp_read',{siteId:accessSelected,remotePath:el.dataset.accessPath,maxBytes:4194304});
-      if(data?.success!==true||!data.file)throw new Error(data?.message||'خواندن فایل ناموفق بود.');accessEditorModal(data.file);return;
-    }
-    if(action==='access-editor-save'){
-      const f=formData('access-editor-form');if(!f)return;const data=await requestAction('access_ftp_write',{siteId:accessSelected,remotePath:f.values.remotePath,content:f.values.content,expectedSha256:f.form.dataset.expectedSha});
-      if(data?.success!==true)throw new Error(data?.message||'ذخیرهٔ فایل تأیید نشد.');accessProof=data;closeModal();toast('ذخیره و readback فایل تأیید شد.');await readAccessPath(remoteParent(f.values.remotePath));return;
-    }
-    if(action==='access-upload'){accessUploadModal();return;}
-    if(action==='pick-file'){await pickFile(el.dataset.target||'access-upload-local');return;}
-    if(action==='access-upload-confirm'){
-      const f=formData('access-upload-form');if(!f)return;const data=await requestAction('access_ftp_upload',{siteId:accessSelected,localPath:f.values.localPath,remotePath:f.values.remotePath});
-      if(data?.success!==true)throw new Error(data?.message||'آپلود تأیید نشد.');accessProof=data;closeModal();toast('آپلود و readback تأیید شد.');await readAccessPath(remoteParent(f.values.remotePath));return;
-    }
-    if(action==='access-download'){
-      const data=await requestAction('access_ftp_download',{siteId:accessSelected,remotePath:el.dataset.accessPath});
-      if(data?.success!==true||!data.download)throw new Error(data?.message||'دانلود تأیید نشد.');accessProof=data;toast('دانلود با SHA-256 ثبت شد.');render();return;
-    }
-    if(action==='access-mkdir'){accessMkdirModal();return;}
-    if(action==='access-mkdir-confirm'){
-      const f=formData('access-mkdir-form');if(!f)return;const data=await requestAction('access_ftp_mkdir',{siteId:accessSelected,remotePath:f.values.remotePath});
-      if(data?.success!==true)throw new Error(data?.message||'ساخت پوشه تأیید نشد.');accessProof=data;closeModal();toast('ساخت پوشه با readback تأیید شد.');await readAccessPath(remoteParent(f.values.remotePath));return;
-    }
-    if(action==='access-transfer'){accessTransferModal(el.dataset.accessPath,el.dataset.accessName||'file');return;}
-    if(action==='access-transfer-confirm'){
-      const f=formData('access-transfer-form');if(!f)return;const api=f.values.mode==='move'?'access_ftp_move':'access_ftp_copy',data=await requestAction(api,{siteId:accessSelected,sourcePath:f.form.dataset.sourcePath,destinationPath:f.values.destinationPath});
-      if(data?.success!==true)throw new Error(data?.message||'انتقال فایل تأیید نشد.');accessProof=data;closeModal();toast(f.values.mode==='move'?'انتقال با readback تأیید شد.':'کپی با readback تأیید شد.');await readAccessPath(accessPath);return;
-    }
-    if(action==='access-delete'){accessDeleteModal(el.dataset.accessPath,el.dataset.accessName,el.dataset.directory==='true');return;}
-    if(action==='access-delete-confirm'){
-      const f=formData('access-delete-form');if(!f)return;const remotePath=f.form.dataset.remotePath;if(f.values.confirmPath!==remotePath){modal.querySelector('#form-error').textContent='مسیر تأیید با مقصد حذف تطابق ندارد.';return;}
-      const data=await requestAction('access_ftp_delete',{siteId:accessSelected,remotePath,isDirectory:f.form.dataset.directory==='true',confirmPath:f.values.confirmPath});
-      if(data?.success!==true)throw new Error(data?.message||'حذف تأیید نشد.');accessProof=data;closeModal();toast('حذف و readback تأیید شد.');await readAccessPath(accessPath);return;
-    }
     if(action==='access-credentials'){
       const data=await requestAction('access_credentials',{});if(data?.success!==true)throw new Error('خواندن مخزن اعتبارنامه ناموفق بود.');
       const rows=arr(data.credentials).map(c=>`<tr><td dir="ltr">${esc(c.target)}</td><td dir="ltr">${esc(c.username||'—')}</td><td>${date(c.lastWritten)}</td></tr>`).join('');
@@ -400,26 +318,16 @@
       const data=await requestAction(scope==='all'?'access_history':'access_activity',scope==='all'?{limit:100,offset}:{siteId:accessSelected,limit:100,offset});
       if(data?.success!==true)throw new Error(data?.message||'خواندن رویدادها ناموفق بود.');accessActivityModal(arr(data.logs),{total:data.total,offset,scope});return;
     }
-    if(action==='access-cpanel'){accessCpanelModal();return;}
-    if(action==='access-cpanel-confirm'){
-      const f=formData('access-cpanel-form');if(!f)return;const operation=`${f.values.module}.${f.values.function}`;
-      if(f.values.confirmOperation!==operation){modal.querySelector('#form-error').textContent='تأیید عملیات باید دقیقاً با Module.Function برابر باشد.';return;}
-      let parameters;try{parameters=JSON.parse(f.values.parameters||'{}');}catch{modal.querySelector('#form-error').textContent='JSON پارامترها معتبر نیست.';return;}
-      if(!parameters||Array.isArray(parameters)||typeof parameters!=='object'){modal.querySelector('#form-error').textContent='پارامترها باید یک شیء JSON ساده باشند.';return;}
-      const data=await requestAction('access_cpanel_call',{siteId:accessSelected,module:f.values.module,function:f.values.function,parameters,confirmOperation:f.values.confirmOperation});
-      if(data?.success!==true)throw new Error(data?.message||'فراخوانی cPanel تأیید نشد.');accessProof={success:true,message:`cPanel UAPI ${operation} با موفقیت اجرا شد.`};accessCpanelModal(data);return;
-    }
     if(action==='access-site-delete'){accessSiteDeleteModal(el.dataset.siteId);return;}
     if(action==='access-site-delete-confirm'){
       const f=formData('access-site-delete-form');if(!f)return;const siteId=f.form.dataset.siteId;if(f.values.confirmSiteId!==siteId){modal.querySelector('#form-error').textContent='شناسهٔ تأیید با سایت انتخاب‌شده تطابق ندارد.';return;}
-      const data=await requestAction('access_delete_site',{siteId,confirmSiteId:f.values.confirmSiteId});if(data?.success!==true)throw new Error('حذف پروفایل سایت تأیید نشد.');closeModal();accessSelected='';accessListing=null;accessProof=null;await readAccessSites();toast('پروفایل محلی سایت حذف شد؛ فایل‌های هاست تغییر نکردند.');return;
+      const data=await requestAction('access_delete_site',{siteId,confirmSiteId:f.values.confirmSiteId});if(data?.success!==true)throw new Error('حذف پروفایل سایت تأیید نشد.');closeModal();accessSelected='';await readAccessSites();toast('پروفایل محلی سایت حذف شد؛ فایل‌های هاست تغییر نکردند.');return;
     }
 
   }
   document.addEventListener('click',event=>{const el=event.target.closest('[data-act]');if(!el||el.disabled)return;
     handleAction(el.dataset.act,el).catch(e=>{const box=modal.open&&modal.querySelector('#form-error');if(box)box.textContent=e.message;else{actionError=e.message;render();}});
   });
-  document.addEventListener('input',event=>{if(event.target.id==='access-path')accessPath=event.target.value;});
   document.addEventListener('change',event=>{if(event.target.id==='api-provider')updateApiProvider();});
   document.addEventListener('submit',event=>{if(event.target.closest('dialog'))event.preventDefault();});
   window.addEventListener('hashchange',loadView);
