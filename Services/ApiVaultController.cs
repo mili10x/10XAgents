@@ -54,6 +54,12 @@ public static class ApiVaultController
         }
     }
 
+    private static object RecordChange(object result, string message)
+    {
+        ActivityLogger.Log("success",message);
+        return result;
+    }
+
     public static async Task<object> HandleAsync(string? action, JObject payload)
     {
         if (action == "api_status")
@@ -61,15 +67,15 @@ public static class ApiVaultController
 
         if (action == "api_save_key")
         {
-            return Store.Add(payload["name"]?.ToString() ?? "", payload["key"]?.ToString() ?? "", payload["provider"]?.ToString() ?? "openrouter", payload["baseUrl"]?.ToString(), payload["freeOnly"]?.Value<bool?>() ?? true);
+            return RecordChange(Store.Add(payload["name"]?.ToString() ?? "", payload["key"]?.ToString() ?? "", payload["provider"]?.ToString() ?? "openrouter", payload["baseUrl"]?.ToString(), payload["freeOnly"]?.Value<bool?>() ?? true),"اتصال API ثبت شد.");
         }
 
         if (action == "api_remove_key")
         {
-            return Store.Remove(payload["keyId"]?.ToString() ?? "");
+            return RecordChange(Store.Remove(payload["keyId"]?.ToString() ?? ""),"اتصال API حذف شد.");
         }
-        if (action == "api_rename_key") return Store.Rename(payload["keyId"]?.ToString() ?? "", payload["name"]?.ToString() ?? "");
-        if (action == "api_select_key") return Store.Select(payload["keyId"]?.ToString() ?? "");
+        if (action == "api_rename_key") return RecordChange(Store.Rename(payload["keyId"]?.ToString() ?? "", payload["name"]?.ToString() ?? ""),"عنوان اتصال API تغییر کرد.");
+        if (action == "api_select_key") return RecordChange(Store.Select(payload["keyId"]?.ToString() ?? ""),"اتصال پیش‌فرض API تغییر کرد.");
         var selectedKeyId = Store.SelectedId(payload["keyId"]?.ToString());
         var connection = Store.Connection(selectedKeyId);
         if(connection.Provider=="cline-cli")

@@ -9,7 +9,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>10XAgents</AssemblyName>
     <RootNamespace>TenXMultiSpace</RootNamespace>
-    <Version>0.4.0</Version>
+    <Version>0.4.1</Version>
     <Product>10XAgents - Private Access Center</Product>
     <Company>10X Ecosystem (Milad Mahmoudi)</Company>
     <ApplicationIcon>app-icon.ico</ApplicationIcon>
@@ -29,7 +29,7 @@
     <None Update="app-icon.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
-    <None Update="UI\index.html;UI\styles.css;UI\app-icon.png;UI\app.js">
+    <None Update="UI\index.html;UI\styles.css;UI\app-icon.png;UI\app.js;UI\activity.js;UI\controls.js;UI\icons.svg;UI\vendor\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>

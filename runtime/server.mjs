@@ -14,6 +14,8 @@ const appRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const assets = new Map([
   ['/', ['index.html','text/html; charset=utf-8']],
   ['/index.html', ['index.html','text/html; charset=utf-8']],
+  ['/icons.svg',['icons.svg','image/svg+xml']],
+  ...['controls.js','activity.js','vendor/floating-ui.core.umd.min.js','vendor/floating-ui.dom.umd.min.js'].map(file=>['/'+file,[file,'text/javascript; charset=utf-8']]),
   ['/app.js', ['app.js','text/javascript; charset=utf-8']],
   ['/styles.css', ['styles.css','text/css; charset=utf-8']],
   ['/app-icon.png', ['app-icon.png','image/png']]
@@ -85,11 +87,15 @@ export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,
         else if(action==='save_project'){
           if(input.siteId && !(await access.listSites()).sites.some(site=>site.id===input.siteId))throw new ActionError('سایت ثبت‌شده پیدا نشد.',400);
           data=projects.save(input);
+          if(accessBridge){
+            try{await accessBridge.call('access_project_saved',{projectName:data.name,siteId:data.siteId||null});}
+            catch{return send(200,{ok:true,data,message:'پروژه ذخیره شد. ثبت رویداد در دسترس نبود.'});}
+          }
         }else return send(404,{ok:false,error:'Action not available'});
         return send(200,{ok:true,data});
       }
       if(req.method!=='GET')return send(405,{ok:false,error:'Method not allowed'});
-      if(url.pathname==='/api/state')return send(200,{ok:true,version:'0.4.0',mode:'access-center',projects:projects.list()});
+      if(url.pathname==='/api/state')return send(200,{ok:true,version:'0.4.1',mode:'access-center',projects:projects.list()});
       if(url.pathname==='/api/projects')return send(200,{ok:true,data:{projects:projects.list()}});
       if(url.pathname==='/api/project-context'){
         const project=projects.get(url.searchParams.get('id'));

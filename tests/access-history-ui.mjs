@@ -32,6 +32,15 @@ test('authenticated browser can page history and preserve local project path',as
     browser=await chromium.launch({channel:'msedge',headless:true,args:['--no-proxy-server']});
     const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.goto(app.launch.url);
+    await page.locator('.event-row').first().waitFor();
+    await page.getByRole('button',{name:'رویدادهای قدیمی‌تر'}).click();
+    await page.locator('.event-main strong').filter({hasText:/^event 18$/}).waitFor();
+    await page.getByRole('button',{name:'رویدادهای جدیدتر'}).click();
+    await page.locator('.event-main strong').filter({hasText:/^event 0$/}).waitFor();
+    const navAccess=page.getByRole('link',{name:'دسترسی سایت‌ها'});
+    await navAccess.focus();
+    await page.getByRole('tooltip').filter({hasText:'دسترسی سایت‌ها'}).waitFor();
+    await navAccess.click();
     await page.locator('[data-act="access-refresh"]').click();await page.getByText('Fixture',{exact:true}).first().waitFor();
     await page.locator('details.action-menu:not([open]) > summary').click();await page.locator('[data-act="access-history"]').click();await page.getByText('event 0',{exact:true}).waitFor();
     await page.locator('[data-act="access-history-page"]').click();await page.getByText('event 100',{exact:true}).waitFor();

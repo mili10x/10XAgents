@@ -2,51 +2,35 @@
 (() => {
   const root = document.getElementById('app'), modal = document.getElementById('modal');
   const nativeRequests = new Map();
-  const views = {access:'دسترسی سایت‌ها', api:'کلیدهای API', projects:'اطلاعات پروژه‌ها'};
-  let view='access',projects=[],projectError='',actionError='',pending='',toastTimer;
+  const views = {activity:'رویدادهای دسترسی',access:'دسترسی سایت‌ها', api:'کلیدهای API', projects:'اطلاعات پروژه‌ها'};
+  let view='activity',projects=[],projectError='',actionError='',pending='',toastTimer;
   const empty = text => '<p class="overview-empty">'+esc(text)+'</p>';
-  const icons = {
-    trash: '<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/>',
-    grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
-    folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
-    agents: '<circle cx="12" cy="5" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><path d="M12 7v4M5 16v-5h14v5"/>',
-    plus: '<path d="M12 5v14M5 12h14"/>', chevron: '<path d="m14 7-5 5 5 5"/>',
-    chat: '<path d="M21 11a8 8 0 0 1-8 8H6l-4 3V11a9 9 0 0 1 19 0Z"/><path d="M7 10h10M7 14h6"/>',
-    mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/>',
-    send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
-    github: '<path d="M9 21v-4c-4 1-4-2-6-2m12 6v-4c0-1 .2-2-1-3 4-.5 5-2 5-5 0-1-.3-2-1-3 .3-1 .3-2 0-3-2 0-3 1-3 1a11 11 0 0 0-6 0S8 3 6 3c-.3 1-.3 2 0 3-.7 1-1 2-1 3 0 3 1 4.5 5 5-1 1-1 2-1 3v4"/>',
-    spark: '<path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z"/>',
-    doc: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8 13h8M8 17h6"/>',
-    code: '<path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 20"/>',
-    activity: '<path d="M2 12h5l3-8 4 16 3-8h5"/>', check: '<path d="m5 12 4 4L19 6"/>',
-    circle: '<circle cx="12" cy="12" r="8"/>', close: '<path d="m6 6 12 12M6 18 18 6"/>',
-    link: '<path d="m10 13 4-4m-5 7-2 2a4 4 0 0 1-6-6l3-3a4 4 0 0 1 6 0m4 6a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-2 2"/>',
-    play: '<path d="m8 5 11 7-11 7Z"/>', lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
-    edit: '<path d="M4 20h4l11-11-4-4L4 16v4ZM13 7l4 4"/>',
-    list: '<path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/>', menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
-    layout: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/>',
-    settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1Z"/>',
-    attach: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l7.88-7.88"/>',
-    brain: '<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M12 5v14"/>',
-    refresh: '<path d="M20 6v5h-5M4 18v-5h5M5 8a8 8 0 0 1 13-3l2 3M4 16l2 3a8 8 0 0 0 13-3"/>'
-  };
-  const ico = name => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${icons[name] || icons.circle}</svg>`;
+  const ico = window.AccessUi.icon;
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const n = value => Number(value || 0).toLocaleString('fa-IR');
   const arr = value => Array.isArray(value) ? value : [];
   const date = value => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('fa-IR', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tehran' }) : '—';
   let access = {status:'unread',sites:[],error:'',readAt:null},accessSelected='',accessTest=null;
   const apiVault={status:'unread',configured:false,keys:[],activeKeyId:null,error:''};
-  const btn = (label, action, icon = 'plus', extra = '', blocked = false, attrs = '') => `<button type="button" class="btn ${extra}" data-act="${esc(action)}" ${blocked ? 'disabled' : ''} ${attrs}>${ico(icon)}${esc(label)}</button>`;
+  const btn = (label,action,glyph='plus',extra='',blocked=false,attrs='') => {
+    const title=label||({ 'api-key-rename':'ویرایش عنوان','api-remove':'حذف کلید' }[action]||action);
+    const name=attrs.includes('aria-label=')?'':`aria-label="${esc(title)}"`;
+    return `<button type="button" class="btn ${extra}" data-act="${esc(action)}" ${name} data-tip="${esc(title)}" ${blocked?'disabled':''} ${attrs}>${ico(glyph)}</button>`;
+  };
+  const feed=window.AccessActivity.create({esc,icon:ico,button:btn,render});
   const protocolLabel = value => ({auto:'FTP/FTPS خودکار',ftp:'FTP معمولی','ftps-explicit':'FTPS صریح','ftps-implicit':'FTPS ضمنی',sftp:'SFTP'})[value] || 'FTP/FTPS خودکار';
   const errorSlot = () => '<p id="form-error" class="error" role="alert"></p>';
   function toast(message) {
     const el = document.getElementById('toast'); el.textContent = message; el.classList.add('visible');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('visible'), 5000);
   }
-  function helpDetails(text,label='راهنما') {return text?`<details class="hint-disclosure"><summary>${ico('doc')}<span>${esc(label)}</span></summary><p>${esc(text)}</p></details>`:'';}
-  function head(title, subtitle, actions = '') { return `<div class="overview-heading"><div><h1>${esc(title)}</h1>${helpDetails(subtitle)}</div><div class="controls-row">${actions}</div></div>`; }
-  function section(title, count, body, actions = '') { return `<section class="overview-section"><header class="section-bar"><div><h2>${esc(title)}</h2>${count == null ? '' : `<span>${n(count)}</span>`}</div>${actions}</header>${body}</section>`; }
+  const viewIcons={activity:'History',access:'Globe2',projects:'FolderOpen',api:'Fingerprint'};
+  function head(title,subtitle,actions=''){
+    return `<div class="page-tools"><h1 class="sr-only">${esc(title)}</h1><span class="screen-mark" role="img" tabindex="0" data-tip="${esc(title)}" aria-label="${esc(title)}">${ico(viewIcons[view])}</span><div class="controls-row">${actions}</div></div>`;
+  }
+  function section(title,count,body,actions=''){
+    return `<section class="overview-section"><header class="section-bar"><div><h2 class="${count==null?'':'sr-only'}">${esc(title)}</h2>${count==null?'':`<span class="section-count" data-tip="${esc(title)}" aria-label="${esc(title)}">${n(count)}</span>`}</div>${actions}</header>${body}</section>`;
+  }
   async function readAccessSites() {
     if(access.status==='loading')return;
     access={...access,status:'loading',error:''};render();
@@ -61,11 +45,10 @@
   }
   function accessView() {
     const site=access.sites.find(item=>item.id===accessSelected);
-    const credential=(enabled,stored)=>!enabled?'تعریف نشده':stored?'<span class="state-pill green">ذخیره‌شده</span>':'<span class="state-pill amber">اعتبارنامه ندارد</span>';
+    const credential=(enabled,stored)=>!enabled?'<span class="muted-none" aria-label="تعریف نشده" data-tip="تعریف نشده">—</span>':stored?'<span class="state-pill green">ذخیره‌شده</span>':'<span class="state-pill amber">اعتبارنامه ندارد</span>';
     const rows=access.sites.map(item=>`<tr class="${item.id===accessSelected?'selected':''}"><td><strong>${esc(item.name)}</strong><small dir="ltr">${esc(item.domain||item.id)}</small></td>${['ftp','cpanel','ssh','database'].map(kind=>'<td>'+credential(item.services?.[kind],item.credentials?.[kind])+'</td>').join('')}<td><div class="controls-row">${btn('انتخاب سایت','access-select','folder','small',!!pending,'data-site-id="'+esc(item.id)+'"')}${btn('ویرایش','access-edit','edit','small',!!pending,'data-site-id="'+esc(item.id)+'"')}</div></td></tr>`).join('');
     const test=accessTest?.siteId===accessSelected?accessTest:null;
     return `${head('دسترسی‌ها','سایت‌ها و اعتبارنامه‌ها در هستهٔ خود 10XAgents مدیریت می‌شوند؛ رمزها در Windows Credential Manager می‌مانند.',btn('تازه‌خوانی','access-refresh','refresh','primary',access.status==='loading')+btn('سایت جدید','access-new','plus','',!!pending)+btn('مخزن اعتبارنامه','access-credentials','lock','',!!pending)+`<details class="action-menu"><summary>ابزارها و سابقه</summary><div>${btn('مسیر اتصال','access-network','link','',!!pending)}${btn('تنظیمات قدیمی','access-legacy-sites','doc','',!!pending)}${btn('انتقال تاریخچهٔ 10xAccess','access-import-history','doc','',!!pending)}${btn('همهٔ رویدادها','access-history','activity','',!!pending)}</div></details>`)}
-      ${access.backend?`<p class="source-note">هستهٔ داخلی 10XAgents · نسخهٔ ${esc(access.backend.version)} · اعتبارنامه‌های مستقل ویندوز</p>`:''}
       ${access.status==='error'?`<div class="connection-alert" role="alert">${esc(access.error)}</div>`:''}
       ${access.status==='loading'?'<p class="source-note">در حال خواندن از هستهٔ دسترسی 10XAgents…</p>':''}
       ${access.status==='unread'?'<p class="source-note">فهرست سایت‌ها هنوز خوانده نشده است.</p>':''}
@@ -100,8 +83,8 @@
   }
   function showModal(title, body, footer = '', metadata = {}) {
     modal.dataset.taskId = metadata.taskId || ''; modal.dataset.digest = metadata.digest || '';
-    modal.innerHTML = `<div class="modal-head"><h2 id="modal-title">${esc(title)}</h2><button type="button" data-act="close" aria-label="بستن">${ico('close')}</button></div><div class="modal-body">${body}</div>${footer ? `<div class="modal-footer">${footer}</div>` : ''}`;
-    if (!modal.open) modal.showModal();modal.querySelector('input:not([type="hidden"]),textarea,.tenx-select-trigger')?.focus();
+    modal.innerHTML = `<div class="modal-head"><h2 id="modal-title" class="sr-only">${esc(title)}</h2><span class="modal-title-icon" tabindex="0" role="img" aria-label="${esc(title)}" data-tip="${esc(title)}">${ico(viewIcons[view])}</span><button type="button" data-act="close" aria-label="بستن">${ico('close')}</button></div><div class="modal-body">${body}</div>${footer ? `<div class="modal-footer">${footer}</div>` : ''}`;
+    if (!modal.open) modal.showModal(); window.AccessUi.decorate(modal);modal.querySelector('input:not([type="hidden"]),textarea,.tenx-select-trigger')?.focus();
   }
   function closeModal() { modal.close(); modal.dataset.taskId = ''; modal.dataset.digest = ''; }
   function accessModal(siteId=''){
@@ -221,15 +204,27 @@
     const options=access.sites.map(site=>`<option value="${esc(site.id)}" ${site.id===p.siteId?'selected':''}>${esc(site.name)} · ${esc(site.id)}</option>`).join('');
     showModal(id?'اطلاعات پروژه':'پروژه جدید',`<form id="project-form" class="form-grid" data-id="${esc(id||'')}">${input('name','نام پروژه',120,true)}<label class="field">سایت مرتبط<select name="siteId"><option value="">بدون پیوند</option>${missing?'<option selected value="'+esc(p.siteId)+'">'+esc(p.siteId)+' (در دسترس نیست)</option>':''}${options}</select></label><div class="wide">${input('path','مسیر محلی',2048,true,'ltr')}${btn('انتخاب پوشه','pick-folder','folder','small')}</div>${input('repository','نشانی مخزن',2048,false,'ltr')}${input('branch','شاخهٔ ثبت‌شده',200,false,'ltr')}${note('goal','هدف پروژه')}${note('criteria','معیارهای پذیرش')}${errorSlot()}</form>`,btn('انصراف','close','close')+btn('ذخیره','project-save','check','primary'));
   }
+  let lastView=null;
   function render() {
-    const tabs=Object.entries(views).map(([key,label])=>`<a href="#${key}" ${view===key?'aria-current="page"':''}>${esc(label)}</a>`).join('');
-    root.innerHTML=`<header class="topbar"><div class="brand"><img src="/app-icon.png" width="36" height="36" alt=""><b dir="ltr">10XAgents</b><span>مرکز دسترسی</span></div><nav aria-label="بخش‌های مرکز دسترسی">${tabs}</nav></header><main>${actionError?'<p class="error" role="alert">'+esc(actionError)+'</p>':''}${view==='projects'?projectsView():view==='api'?apiVaultView():accessView()}</main>`;
+    const opened=lastView===view?new Set([...root.querySelectorAll('.event-row[open]')].map(row=>row.dataset.event)):new Set();
+    const focused=root.contains(document.activeElement)?document.activeElement.closest('a[href],button[data-act],.event-row summary'):null;
+    const anchor=focused?.getAttribute('href'),action=focused?.dataset.act,eventId=focused?.closest('.event-row')?.dataset.event;
+    lastView=view;
+
+    const tabs=Object.entries(views).map(([key,label])=>`<a href="#${key}" aria-label="${esc(label)}" data-tip="${esc(label)}" ${view===key?'aria-current="page"':''}>${ico(viewIcons[key])}</a>`).join('');
+    root.innerHTML=`<aside class="rail"><div class="brand" aria-label="10XAgents" data-tip="10XAgents" tabindex="0"><img src="/app-icon.png" alt="" width="36" height="36"></div><nav aria-label="بخش‌های مرکز دسترسی">${tabs}</nav></aside><main class="surface surface-${view}">${actionError?'<p class="error" role="alert">'+esc(actionError)+'</p>':''}${view==='activity'?feed.view():view==='projects'?projectsView():view==='api'?apiVaultView():accessView()}</main>`;
+    window.AccessUi.decorate(root);
+    for(const row of root.querySelectorAll('.event-row'))if(opened.has(row.dataset.event))row.open=true;
+    const selector=anchor?'nav a[href="'+CSS.escape(anchor)+'"]':eventId?'.event-row[data-event="'+CSS.escape(eventId)+'"] summary':action?'[data-act="'+CSS.escape(action)+'"]':null;
+    if(selector && !modal.open && document.activeElement===document.body)root.querySelector(selector)?.focus({preventScroll:true});
+
   }
   async function loadView(){
-    view=Object.hasOwn(views,location.hash.slice(1))?location.hash.slice(1):'access';actionError='';render();
-    if(view==='projects')await readProjects();else if(view==='api')await readApiVault();else await readAccessSites();
+    view=Object.hasOwn(views,location.hash.slice(1))?location.hash.slice(1):'activity';actionError='';render();
+    if(view==='activity')await feed.load();else if(view==='projects')await readProjects();else if(view==='api')await readApiVault();else await readAccessSites();
   }
   async function handleAction(action,el){
+    if(action.startsWith('feed-')){await feed.action(action);return;}
     if(action==='close'){closeModal();return;}
     if(action==='pick-folder'){await pickFolder(el.dataset.target||'project-path');return;}
     if(action==='project-refresh'){await readProjects();return;}

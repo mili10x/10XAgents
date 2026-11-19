@@ -68,7 +68,14 @@ public static class AccessController
             if(!Regex.IsMatch(credentialSite,@"\A[a-zA-Z0-9_-]{1,80}\z") || SiteManager.GetSite(credentialSite)==null || !Regex.IsMatch(kind,@"\A[a-zA-Z0-9_-]{1,64}\z") || username.Length>250 || secret.Length is < 1 or > 4096)
                 throw new InvalidDataException("اطلاعات اعتبارنامه معتبر نیست.");
             if(!WindowsCredentialManager.SetCredential($"10XAgents:{credentialSite}:{kind}",username,secret,"10XAgents site credential"))throw new IOException("ثبت اعتبارنامه ناموفق بود.");
+            ActivityLogger.Log("success","اعتبارنامهٔ سایت ذخیره شد.",credentialSite);
             return new {success=true,backend=Backend()};
+        }
+
+        if (action=="access_project_saved")
+        {
+            ActivityLogger.Log("success","اطلاعات پروژه ذخیره شد: "+Required(payload,"projectName"),payload["siteId"]?.ToString());
+            return new {success=true};
         }
 
         if (action=="access_network")
@@ -319,6 +326,7 @@ public static class AccessController
                 }
             }
             SiteManager.SaveSite(id,site);
+            ActivityLogger.Log("success","تنظیمات سایت ذخیره شد.",id);
             return new {saved=true};
         }
         throw new InvalidDataException("عملیات دسترسی مجاز نیست.");
