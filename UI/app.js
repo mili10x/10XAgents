@@ -290,11 +290,11 @@
     if(action==='access-network'){
       const data=await requestAction('access_network',{});if(data?.success!==true)throw new Error('خواندن کارت‌های شبکه ناموفق بود.');
       const options=arr(data.adapters).map(a=>`<option value="${esc(a.id)}" ${a.id===data.selectedId?'selected':''}>${esc(a.name)} · ${esc(a.address)}</option>`).join('');
-      showModal('مسیر اتصال مستقیم',`<form id="access-network-form"><p>وقتی چند کارت فعال است، کارت مستقیم موردنظر را انتخاب کنید. مسیر عمومی سیستم و VPN تغییر نمی‌کنند.</p><div class="field"><label for="access-network-adapter">کارت شبکه</label><select id="access-network-adapter" name="adapterId" required><option value="">انتخاب کارت</option>${options}</select></div>${errorSlot()}</form>`,`${btn('انصراف','close','close')}${btn('ثبت مسیر','access-network-save','check','primary',!options)}`);return;
+      showModal('مسیر اتصال مستقیم',`<form id="access-network-form"><p>برنامه از اتصال مستقیم فعال استفاده می‌کند. اگر مسیر اولویت‌دار در دسترس نباشد، اتصال بعدی خودکار امتحان می‌شود.</p><div class="field"><label for="access-network-adapter">اتصال اولویت‌دار</label><select id="access-network-adapter" name="adapterId" required><option value="">انتخاب اتصال</option>${options}</select></div>${errorSlot()}</form>`,`${btn('انصراف','close','close')}${btn('ثبت اولویت','access-network-save','check','primary',!options)}`);return;
     }
     if(action==='access-network-save'){
       const f=formData('access-network-form');if(!f)return;const data=await requestAction('access_select_network',{adapterId:f.values.adapterId});
-      if(data?.success!==true)throw new Error('ثبت کارت شبکه ناموفق بود.');closeModal();toast('کارت شبکهٔ مستقیم برای دسترسی‌ها ثبت شد.');return;
+      if(data?.success!==true)throw new Error('ثبت اولویت اتصال ناموفق بود.');closeModal();toast('اولویت اتصال ثبت شد.');return;
     }
     if(action==='access-clear-history'){
       showModal('پاک‌کردن نمایش رویدادها',`<form id="access-clear-history-form"><p>پیش از پاک‌شدن نمایش، نسخهٔ پشتیبان محلی تهیه می‌شود و آرشیو 10xAccess حفظ می‌شود.</p><div class="field"><label for="access-clear-confirm">برای تأیید CLEAR را وارد کنید</label><input id="access-clear-confirm" name="confirm" required></div>${errorSlot()}</form>`,`${btn('انصراف','close','close')}${btn('پاک‌کردن نمایش','access-clear-history-confirm','trash','danger',!!pending)}`);return;

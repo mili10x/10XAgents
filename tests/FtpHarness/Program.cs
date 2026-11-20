@@ -37,7 +37,13 @@ try
         Ftp = new SiteFtpConfig { Host = host, Port = port, User = "fixture", Password = "fixture-pass", Protocol = TransferProtocol.Ftp }
     });
 
+    var networkSettings = Path.Combine(dataRoot, "access", "network.json");
+    const string offlinePreference = "fixture-disconnected-adapter";
+    await File.WriteAllTextAsync(networkSettings, JsonSerializer.Serialize(new { adapterId = offlinePreference }));
     var connection = await FtpService.TestConnectionAsync(siteId);
+    Check("connect_when_preferred_adapter_is_unavailable", connection.success);
+    Check("automatic_fallback_does_not_rewrite_preference", DirectAccessNetwork.ConfiguredId() == offlinePreference);
+    DirectAccessNetwork.ConfigureAdapter(fixtureAdapter.Id);
     Check("connect", connection.success && connection.diag?.ItemCount >= 1);
 
     var created = await FtpWorkspaceService.WriteTextVerifiedAsync(siteId, "/code/app.js", "export const version = 1;\n", "absent");

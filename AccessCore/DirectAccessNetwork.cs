@@ -11,8 +11,8 @@ using System.Text.Json;
 
 namespace TenXAccess.Core;
 
-// Access traffic must not silently fall back to the Windows default route (which may be a VPN).
-// This app is Windows-only. Selecting the physical adapter on each connection also handles DHCP changes.
+// Keep access traffic on an explicitly bound direct route. Re-evaluate interfaces
+// for each new connection so a saved preference does not pin the app to a dead link.
 public static class DirectAccessNetwork
 {
     public sealed record Adapter(IPAddress Address, int Index, string Name, string Id);
@@ -49,22 +49,45 @@ public static class DirectAccessNetwork
         finally { if(File.Exists(tmp))File.Delete(tmp); }
     }
 
-    internal static Adapter SelectAdapter()
+    private static Adapter[] OrderedAdapters()
     {
-        var candidates=AvailableAdapters();
-        string? configured=ConfiguredId();
-        if (!String.IsNullOrEmpty(configured))
+        var preferred = ConfiguredId();
+        return AvailableAdapters()
+            .OrderByDescending(adapter => String.Equals(adapter.Id, preferred, StringComparison.OrdinalIgnoreCase))
+            .ThenBy(adapter => adapter.Index)
+            .ThenBy(adapter => adapter.Address.ToString(), StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    internal static Adapter SelectAdapter() => OrderedAdapters().FirstOrDefault()
+        ?? throw new IOException("اتصال مستقیم فعالی برای دسترسی به سرور پیدا نشد.");
+
+    internal static async Task<T> ConnectOnAvailableAdapterAsync<T>(
+        Func<Adapter, CancellationToken, Task<T>> connect, CancellationToken cancellationToken)
+    {
+        var candidates = OrderedAdapters();
+        if (candidates.Length == 0) throw new IOException("اتصال مستقیم فعالی برای دسترسی به سرور پیدا نشد.");
+
+        for (int i = 0; i < candidates.Length - 1; i++)
         {
-            var matches=candidates.Where(a=>String.Equals(a.Id,configured,StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (matches.Length!=1) throw new IOException("کارت شبکهٔ انتخاب‌شده در دسترس یا یکتا نیست؛ مسیر جایگزین خودکار انتخاب نمی‌شود.");
-            return matches[0];
+            cancellationToken.ThrowIfCancellationRequested();
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            attempt.CancelAfter(TimeSpan.FromSeconds(7));
+            try
+            {
+                return await connect(candidates[i], attempt.Token);
+            }
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
+                (error is SocketException or IOException or TimeoutException ||
+                 error is OperationCanceledException && attempt.IsCancellationRequested))
+            {
+                // Only restart connection setup. The callers start their remote
+                // operation after this method returns a connected client.
+            }
         }
 
-        if (candidates.Length != 1)
-            throw new IOException(candidates.Length == 0
-                ? "کارت شبکهٔ فیزیکیِ متصل به اینترنت پیدا نشد؛ دسترسی‌ها برای جلوگیری از عبور از VPN متوقف شد."
-                : "چند کارت شبکهٔ فیزیکی فعال‌اند؛ ابتدا کارت موردنظر را در تنظیمات دسترسی انتخاب کنید.");
-        return candidates[0];
+        cancellationToken.ThrowIfCancellationRequested();
+        return await connect(candidates[^1], cancellationToken);
     }
 
     // WinSock IP_UNICAST_IF = 31. Its interface index is supplied in network byte order.
@@ -87,33 +110,35 @@ public static class DirectAccessNetwork
 
     internal static async Task<Socket> ConnectTcpAsync(string host, int port, CancellationToken cancellationToken)
     {
-        var adapter = SelectAdapter();
         var addresses = (await Dns.GetHostAddressesAsync(host, cancellationToken))
             .Where(a => a.AddressFamily == AddressFamily.InterNetwork).ToArray();
         if (addresses.Length == 0)
             throw new IOException("نشانی IPv4 برای سرور دسترسی پیدا نشد؛ اتصال از VPN جایگزین نمی‌شود.");
 
-        Exception? lastError = null;
-        foreach (var address in addresses)
+        return await ConnectOnAvailableAdapterAsync(async (adapter, token) =>
         {
-            var socket = CreateSocket(adapter);
-            try
+            Exception? lastError = null;
+            foreach (var address in addresses)
             {
-                await socket.ConnectAsync(new IPEndPoint(address, port), cancellationToken);
-                return socket;
+                var socket = CreateSocket(adapter);
+                try
+                {
+                    await socket.ConnectAsync(new IPEndPoint(address, port), token);
+                    return socket;
+                }
+                catch (SocketException error)
+                {
+                    lastError = error;
+                    socket.Dispose();
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
             }
-            catch (Exception ex) when (ex is SocketException or IOException)
-            {
-                lastError = ex;
-                socket.Dispose();
-            }
-            catch
-            {
-                socket.Dispose();
-                throw;
-            }
-        }
-        throw new IOException("اتصال مستقیم از کارت شبکهٔ فیزیکی برقرار نشد.", lastError);
+            throw new IOException("اتصال مستقیم به سرور برقرار نشد.", lastError);
+        }, cancellationToken);
     }
 
     internal static async ValueTask<Stream> ConnectHttpAsync(

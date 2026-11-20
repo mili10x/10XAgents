@@ -72,9 +72,8 @@ public static class FtpService
         return (true, string.Empty, site);
     }
 
-    private static AsyncFtpClient CreateClient(SiteFtpConfig ftp)
+    private static AsyncFtpClient CreateClient(SiteFtpConfig ftp, DirectAccessNetwork.Adapter direct)
     {
-        var direct = DirectAccessNetwork.SelectAdapter();
         string protocol = TransferProtocol.Resolve(ftp);
         int port = ftp.Port > 0 ? ftp.Port : TransferProtocol.DefaultPort(protocol);
         var client = new AsyncFtpClient(ftp.Host, ftp.User, ftp.Password, port);
@@ -114,6 +113,22 @@ public static class FtpService
         return TransferProtocol.Display(protocol);
     }
 
+    private static Task<(AsyncFtpClient Client, string Encryption)> OpenClientAsync(SiteFtpConfig ftp, CancellationToken token) =>
+        DirectAccessNetwork.ConnectOnAvailableAdapterAsync(async (adapter, attemptToken) =>
+        {
+            var client = CreateClient(ftp, adapter);
+            try
+            {
+                var encryption = await ConnectClientAsync(client, ftp, attemptToken);
+                return (client, encryption);
+            }
+            catch
+            {
+                client.Dispose();
+                throw;
+            }
+        }, token);
+
     public static string NormalizeRemotePath(string? remotePath, string? siteDefaultRemote = null)
     {
         if (string.IsNullOrWhiteSpace(remotePath) || remotePath == "/" || remotePath == ".")
@@ -143,15 +158,16 @@ public static class FtpService
     {
         if (IsSftp(siteId)) return await SftpService.TestConnectionAsync(siteId);
         var (ok, msg, site) = ResolveSite(siteId);
-        if (!ok) return (false, msg, null);
+        if (!ok || site is null) return (false, msg, null);
 
-        using var client = CreateClient(site!.Ftp!);
         var sw = System.Diagnostics.Stopwatch.StartNew();
 
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs);
-            var encryption = await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
+            var connection = await TransferMeasurement.Remote(() => OpenClientAsync(site.Ftp!, cts.Token));
+            using var client = connection.Client;
+            var encryption = connection.Encryption;
             sw.Stop();
 
             string rootPath = NormalizeRemotePath(null, site.RemotePath);
@@ -203,13 +219,12 @@ public static class FtpService
     {
         if (IsSftp(siteId)) return await SftpService.ListDirectoryAsync(siteId, remoteDir);
         var (ok, msg, site) = ResolveSite(siteId);
-        if (!ok) return (false, msg, null);
+        if (!ok || site is null) return (false, msg, null);
 
-        using var client = CreateClient(site!.Ftp!);
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs);
-            await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
+            using var client = (await TransferMeasurement.Remote(() => OpenClientAsync(site.Ftp!, cts.Token))).Client;
 
             string targetPath = NormalizeRemotePath(remoteDir, site.RemotePath);
             var list = await TransferMeasurement.Remote(() => client.GetListing(targetPath, FtpListOption.Auto, cts.Token));
@@ -244,13 +259,12 @@ public static class FtpService
     {
         if (IsSftp(siteId)) return await SftpService.ReadFileAsync(siteId, remoteFilePath, maxBytes);
         var (ok, msg, site) = ResolveSite(siteId);
-        if (!ok) return (false, msg, null, 0);
+        if (!ok || site is null) return (false, msg, null, 0);
 
-        using var client = CreateClient(site!.Ftp!);
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs);
-            await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
+            using var client = (await TransferMeasurement.Remote(() => OpenClientAsync(site.Ftp!, cts.Token))).Client;
 
             string targetPath = NormalizeRemotePath(remoteFilePath);
             bool exists = await TransferMeasurement.Remote(() => client.FileExists(targetPath, cts.Token));
@@ -294,13 +308,12 @@ public static class FtpService
     {
         if (IsSftp(siteId)) return await SftpService.WriteFileAsync(siteId, remoteFilePath, content);
         var (ok, msg, site) = ResolveSite(siteId);
-        if (!ok) return (false, msg);
+        if (!ok || site is null) return (false, msg);
 
-        using var client = CreateClient(site!.Ftp!);
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs * 2);
-            await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
+            using var client = (await TransferMeasurement.Remote(() => OpenClientAsync(site.Ftp!, cts.Token))).Client;
 
             string targetPath = NormalizeRemotePath(remoteFilePath);
             byte[] bytes = Encoding.UTF8.GetBytes(content);
@@ -331,18 +344,17 @@ public static class FtpService
     {
         if (IsSftp(siteId)) return await SftpService.UploadFileAsync(siteId, localFilePath, remoteRelativePath);
         var (ok, msg, site) = ResolveSite(siteId);
-        if (!ok) return (false, msg);
+        if (!ok || site is null) return (false, msg);
 
         if (!File.Exists(localFilePath))
         {
             return (false, $"فایل مبدا محلی یافت نشد: {localFilePath}");
         }
 
-        using var client = CreateClient(site!.Ftp!);
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs * 4); // allow longer time for large uploads
-            await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
+            using var client = (await TransferMeasurement.Remote(() => OpenClientAsync(site.Ftp!, cts.Token))).Client;
 
             string targetPath = NormalizeRemotePath(remoteRelativePath);
             if (targetPath.EndsWith("/"))
@@ -376,13 +388,12 @@ public static class FtpService
     {
         if (IsSftp(siteId)) return await SftpService.DownloadFileAsync(siteId, remoteFilePath, targetLocalPath);
         var (ok, msg, site) = ResolveSite(siteId);
-        if (!ok) return (false, msg, null);
+        if (!ok || site is null) return (false, msg, null);
 
-        using var client = CreateClient(site!.Ftp!);
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs * 4);
-            await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
+            using var client = (await TransferMeasurement.Remote(() => OpenClientAsync(site.Ftp!, cts.Token))).Client;
 
             string targetRemote = NormalizeRemotePath(remoteFilePath);
 
@@ -440,13 +451,12 @@ public static class FtpService
     {
         if (IsSftp(siteId)) return await SftpService.DeleteAsync(siteId, remotePath, isDirectory);
         var (ok, msg, site) = ResolveSite(siteId);
-        if (!ok) return (false, msg);
+        if (!ok || site is null) return (false, msg);
 
-        using var client = CreateClient(site!.Ftp!);
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs);
-            await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
+            using var client = (await TransferMeasurement.Remote(() => OpenClientAsync(site.Ftp!, cts.Token))).Client;
 
             string targetPath = NormalizeRemotePath(remotePath);
             if (isDirectory)
@@ -476,13 +486,12 @@ public static class FtpService
     {
         if (IsSftp(siteId)) return await SftpService.CreateDirectoryAsync(siteId, remoteDir);
         var (ok, msg, site) = ResolveSite(siteId);
-        if (!ok) return (false, msg);
+        if (!ok || site is null) return (false, msg);
 
-        using var client = CreateClient(site!.Ftp!);
         try
         {
             using var cts = new CancellationTokenSource(TimeoutMs);
-            await TransferMeasurement.Remote(() => ConnectClientAsync(client, site.Ftp!, cts.Token));
+            using var client = (await TransferMeasurement.Remote(() => OpenClientAsync(site.Ftp!, cts.Token))).Client;
 
             string targetPath = NormalizeRemotePath(remoteDir);
             bool created = await TransferMeasurement.Remote(() => client.CreateDirectory(targetPath, cts.Token));
