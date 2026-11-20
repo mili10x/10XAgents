@@ -9,7 +9,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>10XAgents</AssemblyName>
     <RootNamespace>TenXMultiSpace</RootNamespace>
-    <Version>0.4.4</Version>
+    <Version>0.4.5</Version>
     <Product>10XAgents - Private Access Center</Product>
     <Company>10X Ecosystem (Milad Mahmoudi)</Company>
     <ApplicationIcon>app-icon.ico</ApplicationIcon>
@@ -23,6 +23,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Remove="McpLauncher\**\*.cs" />
     <Compile Remove="tests\FtpHarness\**\*.cs" />
     <Compile Remove="tests\HistoryHarness\**\*.cs" />
     <Compile Remove="tests\AccessControllerHarness\**\*.cs" />
@@ -38,8 +39,14 @@
     <None Update="runtime\server.mjs;runtime\access-client.mjs;runtime\native-accounts-bridge.mjs;runtime\access-mcp.mjs;runtime\project-registry.mjs;runtime\request-trace.mjs"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory><CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory></None>
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="McpLauncher\10XAgents.Mcp.csproj" ReferenceOutputAssembly="false" />
     <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="8.0.29" />
     <FrameworkReference Update="Microsoft.WindowsDesktop.App.WPF" RuntimeFrameworkVersion="8.0.29" />
     <FrameworkReference Update="Microsoft.WindowsDesktop.App.WindowsForms" RuntimeFrameworkVersion="8.0.29" />
   </ItemGroup>
+
+  <Target Name="PublishMcpLauncher" AfterTargets="Publish">
+    <MSBuild Projects="McpLauncher\10XAgents.Mcp.csproj" Targets="Publish"
+             Properties="Configuration=$(Configuration);PublishDir=$([System.IO.Path]::GetFullPath('$(PublishDir)', '$(MSBuildProjectDirectory)'))" />
+  </Target>
 </Project>

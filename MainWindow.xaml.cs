@@ -86,8 +86,11 @@ namespace TenXMultiSpace
             if(!File.Exists(node)) node="node";
             var launch=Path.Combine(_dataRoot,$"host-launch-{Environment.ProcessId}.json");
             if(File.Exists(launch)) File.Delete(launch);
-            var psi=new ProcessStartInfo(node){WorkingDirectory=AppContext.BaseDirectory,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
-            foreach(var arg in new[]{Path.Combine(AppContext.BaseDirectory,"runtime","server.mjs"),"--port","0","--data-root",_dataRoot,"--launch-file",launch,"--native-access"}) psi.ArgumentList.Add(arg);
+            var launcher=Path.Combine(AppContext.BaseDirectory,"10XAgents.Mcp.exe");
+            bool useLauncher=File.Exists(launcher);
+            var psi=new ProcessStartInfo(useLauncher ? launcher : node){WorkingDirectory=AppContext.BaseDirectory,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
+            psi.ArgumentList.Add(useLauncher ? "--runtime" : Path.Combine(AppContext.BaseDirectory,"runtime","server.mjs"));
+            foreach(var arg in new[]{"--port","0","--data-root",_dataRoot,"--launch-file",launch,"--native-access"}) psi.ArgumentList.Add(arg);
             _runtime=Process.Start(psi)??throw new InvalidOperationException("موتور 10XAgents شروع نشد.");
             _runtime.OutputDataReceived+=async(_,a)=>{if(a.Data!=null)await HandleNativeRequest(a.Data);};
             _runtime.ErrorDataReceived+=(_,a)=>{if(!string.IsNullOrWhiteSpace(a.Data)) File.AppendAllText(_startupLog,"Runtime: "+a.Data+Environment.NewLine);};
