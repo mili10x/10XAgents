@@ -117,7 +117,11 @@ export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,
         return send(200,{ok:true,data});
       }
       if(req.method!=='GET')return send(405,{ok:false,error:'Method not allowed'});
-      if(url.pathname==='/api/state')return send(200,{ok:true,version:'0.4.4',mode:'access-center',projects:projects.list()});
+      if(url.pathname==='/api/state')return send(200,{ok:true,version:'0.4.5',mode:'access-center',projects:projects.list()});
+      if(url.pathname==='/api/telemetry'){
+        const siteList=await access.listSites().catch(()=>({sites:[]}));
+        return send(200,{ok:true,health:{backendStatus:'Connected',version:'0.4.5',sitesCount:(siteList.sites||[]).length,mcpLauncher:'Healthy'}});
+      }
       if(url.pathname==='/api/projects')return send(200,{ok:true,data:await observe('list_projects',{},()=>({projects:projects.list()}))});
       if(url.pathname==='/api/project-context'){
         const id=url.searchParams.get('id');

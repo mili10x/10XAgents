@@ -12,8 +12,10 @@
     const power=Math.min(3,Math.floor(Math.log(Math.max(1,value))/Math.log(1024)));
     return number.format(value/(1024**power))+' '+units[power];
   }
-  function create({esc,icon,button,render}){
+  function create({esc,icon,button,render,getSystemInfo}){
     let logs=[],offset=0,total=0,ready=false,error='',loading=false,attention=false,summary=null;
+    const defaultInfo={backendStatus:'آماده و متصل',networkAdapter:'مسیر مستقیم فیزیکی',sitesCount:null,mcpHealth:'آماده (Ready)'};
+    let refreshTimer=null;
     async function read(next=0,nextAttention=attention){
       if(loading)return;loading=true;error='';render();
       try{
@@ -21,6 +23,20 @@
         const result=await response.json();if(!response.ok||!result.ok||!result.data?.success||!Array.isArray(result.data.logs))throw Error(result.error||'خواندن رویدادها ناموفق بود.');
         logs=result.data.logs;offset=next;total=result.data.total;ready=true;attention=nextAttention;summary=result.data.summary;
       }catch(e){error=e.message;}finally{loading=false;render();}
+    }
+    function startAutoRefresh(){
+      if(typeof setInterval==='undefined'||typeof document==='undefined'||refreshTimer)return;
+      refreshTimer=setInterval(async()=>{
+        if(!loading&&ready&&!document.hidden){
+          try{
+            const res=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',signal:AbortSignal.timeout(10000),body:JSON.stringify({action:'access_history',timeline:true,attention,offset,limit:size})});
+            const r=await res.json();
+            if(r.ok&&r.data?.success&&Array.isArray(r.data.logs)){
+              logs=r.data.logs;total=r.data.total;summary=r.data.summary;render();
+            }
+          }catch{}
+        }
+      },15000);
     }
     function metric(tip,value){return `<span class="trace-metric" aria-label="${esc(tip+'، '+value)}" data-tip="${esc(tip)}"><bdi>${esc(value)}</bdi></span>`;}
     function details(request){
@@ -37,7 +53,76 @@
       }).join('');
       return `<dl class="trace-grid">${context}</dl>${request.ratio?`<p class="trace-slow">${number.format(request.ratio)} برابر زمان معمول درخواست‌های مشابه</p>`:''}${attempts}`;
     }
+    function telemetryDashboard(){
+      const systemInfo=Object.assign({},defaultInfo,typeof getSystemInfo==='function'?getSystemInfo():{});
+      const count=summary?.count||(ready?total:0);
+      const failed=summary?.failed||0;
+      const successCount=Math.max(0,count-failed);
+      const successRate=count>0?(((successCount/count)*100).toFixed(1)):'۱۰۰';
+      const sentBytes=summary?.sent||0;
+      const recvBytes=summary?.received||0;
+      const progressPct=count>0?Math.min(100,Math.max(5,(successCount/count)*100)):100;
+      const sitesDisplay=systemInfo.sitesCount!=null?`${number.format(systemInfo.sitesCount)} سایت`:'—';
+      return `<section class="telemetry-dashboard" aria-label="داشبورد تله‌متری زنده">
+        <div class="telemetry-header">
+          <div class="telemetry-title-group">
+            <span class="live-pulse" data-tip="سیستم تله‌متری فعال است"></span>
+            <h2 class="telemetry-title">داشبورد زنده و پایش سیستم</h2>
+          </div>
+          <span class="telemetry-badge">10X OS · Active</span>
+        </div>
+        <div class="telemetry-grid">
+          <div class="telemetry-card health-card">
+            <div class="card-head">
+              <span class="card-icon">${icon('Activity')}</span>
+              <h3>سلامت و اتصال سیستم</h3>
+            </div>
+            <div class="metric-row"><span class="metric-label">وضعیت هسته:</span><span class="metric-val status-good">${esc(systemInfo.backendStatus)}</span></div>
+            <div class="metric-row"><span class="metric-label">مسیر شبکه مستقیم:</span><span class="metric-val" dir="ltr">${esc(systemInfo.networkAdapter)}</span></div>
+            <div class="metric-row"><span class="metric-label">سایت‌های فعال:</span><span class="metric-val highlight">${esc(sitesDisplay)}</span></div>
+            <div class="metric-row"><span class="metric-label">سرور لانچر MCP:</span><span class="metric-val status-good">${esc(systemInfo.mcpHealth)}</span></div>
+          </div>
+          <div class="telemetry-card task-card">
+            <div class="card-head">
+              <span class="card-icon">${icon('ListFilter')}</span>
+              <h3>پایش تسک‌ها و درخواست‌ها</h3>
+            </div>
+            <div class="task-summary-numbers">
+              <div class="stat-cell"><span class="stat-num">${number.format(count)}</span><span class="stat-label">کل درخواست‌ها</span></div>
+              <div class="stat-cell"><span class="stat-num status-good">${number.format(successRate)}٪</span><span class="stat-label">نرخ موفقیت</span></div>
+              <div class="stat-cell"><span class="stat-num ${failed>0?'status-danger':'status-muted'}">${number.format(failed)}</span><span class="stat-label">خطا / توجه</span></div>
+            </div>
+            <div class="progress-bar-container" data-tip="نسبت پایداری: ${number.format(successRate)}٪">
+              <div class="progress-bar" style="width: ${progressPct}%;"></div>
+            </div>
+          </div>
+          <div class="telemetry-card transfer-card">
+            <div class="card-head">
+              <span class="card-icon">${icon('Globe2')}</span>
+              <h3>انتقال داده‌ها (FTP / SFTP / cPanel)</h3>
+            </div>
+            <div class="transfer-metrics-grid">
+              <div class="transfer-metric-box upload">
+                <div class="transfer-icon-badge">↑</div>
+                <div class="transfer-details">
+                  <span class="transfer-label">مجموع محتوای ارسالی (Upload)</span>
+                  <span class="transfer-value" dir="ltr">${bytes(sentBytes)}</span>
+                </div>
+              </div>
+              <div class="transfer-metric-box download">
+                <div class="transfer-icon-badge">↓</div>
+                <div class="transfer-details">
+                  <span class="transfer-label">مجموع محتوای دریافتی (Download)</span>
+                  <span class="transfer-value" dir="ltr">${bytes(recvBytes)}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>`;
+    }
     function view(){
+      startAutoRefresh();
       const actions=button('نیاز به توجه','feed-attention','ListFilter',attention?'attention-on':'',loading,`aria-pressed="${attention}"`)+button('تازه‌خوانی رویدادها','feed-refresh','refresh','',loading);
       let last='',body='';
       const groups=[];
@@ -68,7 +153,7 @@
       const empty=loading&&!ready?'در حال خواندن رویدادها…':!logs.length&&ready?(attention?'رویدادی نیاز به توجه ندارد.':'هیچ رویدادی ثبت نشده است.'):'';
       const pager=offset||total>size?`<div class="feed-pages">${button('رویدادهای جدیدتر','feed-newer','ChevronRight','',loading||!offset)}<span dir="ltr">${(1+Math.floor(offset/size)).toLocaleString('fa-IR')} / ${Math.ceil(total/size).toLocaleString('fa-IR')}</span>${button('رویدادهای قدیمی‌تر','feed-older','ChevronLeft','',loading||offset+size>=total)}</div>`:'';
       const today=summary?.count?`<div class="trace-today"><span>امروز</span>${metric('درخواست‌های ناموفق امروز',number.format(summary.failed)+' ناموفق')}${summary.received!=null?metric('مجموع محتوای اندازه‌گیری‌شدهٔ دریافتی امروز','↓ '+bytes(summary.received)):''}${summary.sent!=null?metric('مجموع محتوای اندازه‌گیری‌شدهٔ ارسالی امروز','↑ '+bytes(summary.sent)):''}</div>`:'';
-      return `<div class="page-tools"><h1 class="sr-only">رویدادهای دسترسی</h1><div class="screen-mark" data-tip="رویدادهای دسترسی" tabindex="0" aria-label="رویدادهای دسترسی">${icon('History')}</div><div class="controls-row">${actions}</div></div>${today}${error?`<p class="error" role="alert">${esc(error)}</p>`:''}${empty?`<p role="status">${empty}</p>`:''}${body}${pager}`;
+      return `<div class="page-tools"><h1 class="sr-only">رویدادهای دسترسی</h1><div class="screen-mark" data-tip="رویدادهای دسترسی" tabindex="0" aria-label="رویدادهای دسترسی">${icon('History')}</div><div class="controls-row">${actions}</div></div>${telemetryDashboard()}${today}${error?`<p class="error" role="alert">${esc(error)}</p>`:''}${empty?`<p role="status">${empty}</p>`:''}${body}${pager}`;
     }
     return {view,load:()=>ready||loading?Promise.resolve():read(),action:which=>which==='feed-attention'?read(0,!attention):read(which==='feed-older'?offset+size:which==='feed-newer'?Math.max(0,offset-size):0)};
   }

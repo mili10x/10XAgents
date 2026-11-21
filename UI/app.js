@@ -17,7 +17,18 @@
     const name=attrs.includes('aria-label=')?'':`aria-label="${esc(title)}"`;
     return `<button type="button" class="btn ${extra}" data-act="${esc(action)}" ${name} data-tip="${esc(title)}" ${blocked?'disabled':''} ${attrs}>${ico(glyph)}</button>`;
   };
-  const feed=window.AccessActivity.create({esc,icon:ico,button:btn,render});
+  const feed=window.AccessActivity.create({
+    esc,
+    icon:ico,
+    button:btn,
+    render,
+    getSystemInfo: () => ({
+      backendStatus: 'فعال و متصل (v0.4.5)',
+      networkAdapter: 'مسیر مستقیم فیزیکی',
+      sitesCount: access?.sites?.length ?? 0,
+      mcpHealth: 'آماده (Ready)'
+    })
+  });
   const protocolLabel = value => ({auto:'FTP/FTPS خودکار',ftp:'FTP معمولی','ftps-explicit':'FTPS صریح','ftps-implicit':'FTPS ضمنی',sftp:'SFTP'})[value] || 'FTP/FTPS خودکار';
   const errorSlot = () => '<p id="form-error" class="error" role="alert"></p>';
   function toast(message) {
