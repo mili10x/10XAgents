@@ -23,10 +23,10 @@
     button:btn,
     render,
     getSystemInfo: () => ({
-      backendStatus: 'فعال و متصل (v0.4.5)',
-      networkAdapter: 'مسیر مستقیم فیزیکی',
-      sitesCount: access?.sites?.length ?? 0,
-      mcpHealth: 'آماده (Ready)'
+      backendStatus: access.status==='read'?'فهرست خوانده شد':access.status==='error'?'خواندن ناموفق':'نامعلوم',
+      networkAdapter: access.backend?.networkAdapter || 'نامعلوم',
+      sitesCount: access.status==='read'?access.sites.length:null,
+      mcpHealth: 'بررسی نشده'
     })
   });
   const protocolLabel = value => ({auto:'FTP/FTPS خودکار',ftp:'FTP معمولی','ftps-explicit':'FTPS صریح','ftps-implicit':'FTPS ضمنی',sftp:'SFTP'})[value] || 'FTP/FTPS خودکار';
@@ -55,7 +55,7 @@
     render();
   }
   function accessView() {
-    const site=access.sites.find(item=>item.id===accessSelected);
+    const site=access.status==='read' && access.sites.find(item=>item.id===accessSelected);
     const credential=(enabled,stored)=>!enabled?'<span class="muted-none" aria-label="تعریف نشده" data-tip="تعریف نشده">—</span>':stored?'<span class="state-pill green">ذخیره‌شده</span>':'<span class="state-pill amber">اعتبارنامه ندارد</span>';
     const rows=access.sites.map(item=>`<tr class="${item.id===accessSelected?'selected':''}"><td><strong>${esc(item.name)}</strong><small dir="ltr">${esc(item.domain||item.id)}</small></td>${['ftp','cpanel','ssh','database'].map(kind=>'<td>'+credential(item.services?.[kind],item.credentials?.[kind])+'</td>').join('')}<td><div class="controls-row">${btn('انتخاب سایت','access-select','folder','small',!!pending,'data-site-id="'+esc(item.id)+'"')}${btn('ویرایش','access-edit','edit','small',!!pending,'data-site-id="'+esc(item.id)+'"')}</div></td></tr>`).join('');
     const test=accessTest?.siteId===accessSelected?accessTest:null;
@@ -64,7 +64,7 @@
       ${access.status==='loading'?'<p class="source-note">در حال خواندن از هستهٔ دسترسی 10XAgents…</p>':''}
       ${access.status==='unread'?'<p class="source-note">فهرست سایت‌ها هنوز خوانده نشده است.</p>':''}
       ${access.status==='read'?section('سایت‌های متصل',access.sites.length,access.sites.length?`<div class="data-scroll"><table class="data-table"><thead><tr><th>سایت</th><th>انتقال فایل</th><th>cPanel</th><th>SSH</th><th>دیتابیس</th><th>جزئیات</th></tr></thead><tbody>${rows}</tbody></table></div>`:empty('سایتی هنوز تعریف نشده است.')):''}
-      ${site?section(site.name,null,`<div class="access-hub-head"><p dir="ltr">${esc(site.domain||site.id)} · ${esc(protocolLabel(site.ftp?.protocol))}</p><div class="controls-row">${btn('بررسی اتصال فایل','access-test','refresh','small',!!pending||!site.services?.ftp,'data-service="ftp"')}${btn('بررسی اتصال cPanel','access-test','refresh','small',!!pending||!site.services?.cpanel,'data-service="cpanel"')}${btn('رویدادهای سایت','access-activity','activity','small',!!pending)}</div></div>${test?'<p role="status" class="'+(test.success?'source-note':'error')+'">'+esc(test.message||'')+'</p>':''}`):''}`;
+      ${site?section(site.name,null,`<div class="access-hub-head"><p dir="ltr">${esc(site.domain||site.id)} · ${esc(protocolLabel(site.ftp?.protocol))}</p><div class="controls-row">${btn('بررسی اتصال فایل','access-test','refresh','small',!!pending||!site.services?.ftp,'data-service="ftp"')}${btn('بررسی اتصال cPanel','access-test','refresh','small',!!pending||!site.services?.cpanel,'data-service="cpanel"')}${btn('بررسی انتقال معلق','access-pending','lock','small',!!pending)}${btn('رویدادهای سایت','access-activity','activity','small',!!pending)}</div></div>${test?'<p role="status" class="'+(test.success?'source-note':'error')+'">'+esc(test.message||'')+'</p>':''}`):''}`;
   }
   async function readApiVault() {
 
@@ -121,6 +121,8 @@
       <div class="field"><label for="access-cpanel-user">نام کاربری</label><input id="access-cpanel-user" name="cpanelUser" dir="ltr" maxlength="250" value="${esc(site?.cpanel?.username||'')}"></div>
       <div class="field wide"><label for="access-cpanel-token">توکن cPanel ${site?.credentials?.cpanel?'(خالی بماند، توکن قبلی حفظ می‌شود)':''}</label><input id="access-cpanel-token" name="cpanelToken" type="password" autocomplete="new-password"></div>
       <h3 class="wide">اطلاعات SSH</h3>
+      ${site?.ssh?'<label class="wide"><input type="checkbox" name="clearSsh"> حذف تنظیمات و رمز SSH هنگام ذخیره</label>':''}
+      ${site?.database?'<label class="wide"><input type="checkbox" name="clearDatabase"> حذف تنظیمات و رمز پایگاه داده هنگام ذخیره</label>':''}
       <div class="field"><label for="access-ssh-host">هاست SSH</label><input id="access-ssh-host" name="sshHost" dir="ltr" maxlength="255" value="${esc(site?.ssh?.host||'')}"></div>
       <div class="field"><label for="access-ssh-user">نام کاربری SSH</label><input id="access-ssh-user" name="sshUser" dir="ltr" maxlength="250" value="${esc(site?.ssh?.username||'')}"></div>
       <div class="field"><label for="access-ssh-port">پورت SSH</label><input id="access-ssh-port" name="sshPort" type="number" min="1" max="65535" value="${esc(site?.ssh?.port||22)}"></div>
@@ -144,6 +146,30 @@
     const body=logs.length?`<div class="access-log-list">${logs.map(log=>`<article class="access-log ${esc(log.type)}"><time>${date(log.at)}</time><p>${esc(log.message)}</p></article>`).join('')}</div>`:empty('برای این سایت رویدادی ثبت نشده است.');
     const offset=Number(meta.offset)||0,total=Number(meta.total)||0,scope=meta.scope||'site';
     showModal('رویدادهای دسترسی',`<p class="source-note">${n(total)} رویداد · ${n(offset+1)} تا ${n(Math.min(offset+logs.length,total))}</p>${body}`,`${offset>0?btn('جدیدتر','access-history-page','chevron','',false,`data-offset="${Math.max(0,offset-100)}" data-scope="${scope}"`):''}${offset+logs.length<total?btn('قدیمی‌تر','access-history-page','chevron','',false,`data-offset="${offset+100}" data-scope="${scope}"`):''}${scope==='all'?btn('پاک‌کردن نمایش','access-clear-history','trash','danger',!!pending):''}${btn('بستن','close','close')}`);
+  }
+  let reviewedTransfer=null;
+  async function reviewTransfer(siteId) {
+    reviewedTransfer=null;
+    const result=await requestAction('access_ftp_pending',{siteId});
+    if(siteId!==accessSelected||view!=='access')return;
+    if(result?.success!==true||result.siteId!==siteId)throw Error(result?.message||'خواندن وضعیت انتقال ناموفق بود.');
+    const lock=result.pending;
+    if(lock===null){toast('انتقال معلقی برای این سایت ثبت نشده است.');return;}
+    if(!lock?.operationId||!lock.lockId||!lock.remotePath||lock.siteId!==siteId)throw Error('مشخصات قفل کامل نیست.');
+    const {remotePath,operationId,lockId,observedSha256}=lock;
+    const validState=value=>value==='absent'||value==='directory'||(typeof value==='string'&&/^[a-f0-9]{64}$/i.test(value));
+    const stateLabel=value=>value==='absent'?'وجود ندارد':value==='directory'?'پوشه':validState(value)?value:'نامشخص';
+    const canRequest=lock.active===false && validState(observedSha256) && (!lock.secondaryPath||validState(lock.secondaryObservedSha256));
+    if(canRequest)reviewedTransfer=Object.freeze({siteId,remotePath,operationId,lockId,expectedObservedSha256:observedSha256});
+    const line=(title,value)=>'<p>'+title+' <bdi dir="ltr" style="overflow-wrap:anywhere">'+esc(value)+'</bdi></p>';
+    showModal('بررسی انتقال معلق',
+      '<h3>بررسی انتقال معلق</h3>'+line('سایت',siteId)+line('مسیر فایل',remotePath)+line('عملیات',lock.kind||'—')+
+      line('شناسهٔ درخواست',operationId)+line('وضعیت یا هش مقصد',stateLabel(observedSha256))+
+      (lock.secondaryPath?line('مسیر دوم',lock.secondaryPath)+line('وضعیت یا هش مسیر دوم',stateLabel(lock.secondaryObservedSha256)):'')+
+      (canRequest?'<p>با تأیید در ویندوز فقط قفل همین عملیات برداشته می‌شود. انتقال تکرار نمی‌شود.</p>'+
+      '<form id="resolve-transfer"><label class="field">دلیل رفع قفل<input required maxlength="300" name="reason" autocomplete="off"></label>'+errorSlot()+'</form>'
+      :'<p role="status">انتقال فعال است یا وضعیت قطعی آن در دسترس نیست.</p>'),
+      btn('انصراف','close','close')+btn('درخواست تأیید ویندوز','access-resolve','lock','primary',!canRequest));
   }
   function formData(id) {
     const form = modal.querySelector(`#${id}`); if (!form || !form.reportValidity()) return null;
@@ -190,7 +216,7 @@
   });
 
   function projectsView() {
-    const rows = projects.map(p=>`<tr><td><strong>${esc(p.name)}</strong></td><td dir="ltr">${esc(p.path)}</td><td>${esc(p.siteId||'—')}</td><td>${btn('مشاهده و ویرایش','project-edit','edit','small',!!pending,'data-id="'+esc(p.id)+'"')}</td></tr>`).join('');
+    const rows = projects.map(p=>`<tr><td><strong>${esc(p.name)}</strong></td><td dir="ltr">${esc(p.path)}</td><td>${esc(p.siteId||'—')}</td><td>${p.managed?'<bdi dir="ltr">'+esc(p.id)+'</bdi><div dir="ltr">'+esc(p.trackingRoot)+'</div>':btn('مشاهده و ویرایش','project-edit','edit','small',!!pending,'data-id="'+esc(p.id)+'"')}</td></tr>`).join('');
     return head('اطلاعات پروژه‌ها','هارنس این اطلاعات را از طریق MCP می‌خواند.',btn('پروژه جدید','project-new','plus','primary',!!pending)+btn('تازه‌خوانی','project-refresh','refresh'))+
       (projectError?'<p role="alert" class="error">'+esc(projectError)+'</p>':'')+
       section('پروژه‌های ثبت‌شده',projects.length,rows?`<div class="data-scroll"><table><thead><tr><th>پروژه</th><th>مسیر محلی</th><th>سایت مرتبط</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`:empty('هنوز پروژه‌ای ثبت نشده است.'));
@@ -232,7 +258,7 @@
   }
   async function loadView(){
     view=Object.hasOwn(views,location.hash.slice(1))?location.hash.slice(1):'activity';actionError='';render();
-    if(view==='activity')await feed.load();else if(view==='projects')await readProjects();else if(view==='api')await readApiVault();else await readAccessSites();
+    if(view==='activity')await Promise.all([feed.load(),readAccessSites()]);else if(view==='projects')await readProjects();else if(view==='api')await readApiVault();else await readAccessSites();
   }
   async function handleAction(action,el){
     if(action.startsWith('feed-')){await feed.action(action);return;}
@@ -273,8 +299,24 @@
     if(action==='access-save'){
       const f=formData('access-form');if(!f)return;
       const v=f.values,id=v.siteId.trim();
-      await formAction('access_save_site',{siteId:id,site:{name:v.name,domain:v.domain,localPath:v.localPath,remotePath:v.remotePath,ftp:{host:v.ftpHost,user:v.ftpUser,port:Number(v.ftpPort),protocol:v.ftpProtocol,password:v.ftpPassword,hostKeySha256:v.ftpHostKeySha256,privateKeyPath:v.ftpPrivateKeyPath,privateKeyPassphrase:v.ftpPrivateKeyPassphrase},cpanel:{url:v.cpanelUrl,username:v.cpanelUser,apiToken:v.cpanelToken},ssh:{host:v.sshHost,username:v.sshUser,port:Number(v.sshPort),privateKeyPath:v.sshKey,password:v.sshPassword},database:{host:v.dbHost,user:v.dbUser,name:v.dbName,port:Number(v.dbPort),password:v.dbPassword,useWpCli:access.sites.find(s=>s.id===id)?.database?.useWpCli!==false}}},()=>{closeModal();accessSelected=id;accessTest=null;toast('سایت ذخیره شد.');});
+      if((v.clearSsh||v.clearDatabase)&&!window.confirm('تنظیمات و رمز بخش‌های انتخاب‌شده از این پروفایل حذف شوند؟'))return;
+      await formAction('access_save_site',{siteId:id,site:{name:v.name,domain:v.domain,localPath:v.localPath,remotePath:v.remotePath,ftp:{host:v.ftpHost,user:v.ftpUser,port:Number(v.ftpPort),protocol:v.ftpProtocol,password:v.ftpPassword,hostKeySha256:v.ftpHostKeySha256,privateKeyPath:v.ftpPrivateKeyPath,privateKeyPassphrase:v.ftpPrivateKeyPassphrase},cpanel:{url:v.cpanelUrl,username:v.cpanelUser,apiToken:v.cpanelToken},ssh:v.clearSsh?{clear:true}:{host:v.sshHost,username:v.sshUser,port:Number(v.sshPort),privateKeyPath:v.sshKey,password:v.sshPassword},database:v.clearDatabase?{clear:true}:{host:v.dbHost,user:v.dbUser,name:v.dbName,port:Number(v.dbPort),password:v.dbPassword,useWpCli:access.sites.find(s=>s.id===id)?.database?.useWpCli!==false}}},()=>{closeModal();accessSelected=id;accessTest=null;toast('سایت ذخیره شد.');});
       await readAccessSites();return;
+    }
+    if(action==='access-pending'){await reviewTransfer(accessSelected);return;}
+    if(action==='access-resolve'){
+      const form=formData('resolve-transfer'),current=reviewedTransfer;
+      if(!form||!current||current.siteId!==accessSelected||!modal.open)return;
+      const reason=form.values.reason.trim();
+      if(!reason)throw Error('دلیل رفع قفل را وارد کنید.');
+      reviewedTransfer=null;
+      try{
+        const result=await requestAction('access_ftp_resolve',{...current,reason});
+        if(result?.success!==true||result.released!==true)throw Error(result?.message||'رفع قفل تأیید نشد.');
+        if(modal.contains(form.form))closeModal();
+        toast('رفع قفل همین انتقال تأیید شد.');
+      }finally{el.disabled=true;}
+      return;
     }
     if(action==='access-test'){accessTest=await requestAction('access_test',{siteId:accessSelected,service:el.dataset.service});render();return;}
     if(action==='access-credentials'){

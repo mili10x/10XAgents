@@ -5,3 +5,4 @@ runtime-data/
 *.log
 *.zip
 artifacts/
+/publish_out/

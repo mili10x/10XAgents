@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -15,7 +16,10 @@ namespace TenXAccess.Core;
 // opened by DirectTcpRelay on the physical adapter; SSH.NET sees only loopback.
 internal static class SftpService
 {
-    private const int TimeoutMs = 25000;
+    private const int ConnectTimeoutMs = 45000;
+    private const int OperationTimeoutMs = 60000;
+    private const int MetadataAttempts = 3;
+    private const int TransferAttempts = 4;
 
     private sealed class Session(SftpClient client, DirectTcpRelay relay, PrivateKeyFile? keyFile) : IAsyncDisposable
     {
@@ -28,6 +32,40 @@ internal static class SftpService
             keyFile?.Dispose();
             await relay.DisposeAsync();
         }
+    }
+
+    private static bool IsTransientSftpError(Exception ex, CancellationToken outerToken)
+    {
+        if (outerToken.IsCancellationRequested) return false;
+        for (Exception? cur = ex; cur != null; cur = cur.InnerException)
+        {
+            if (cur is SshAuthenticationException or SftpPathNotFoundException or SftpPermissionDeniedException
+                or InvalidDataException or FileNotFoundException)
+                return false;
+            if (cur is IOException io && io.Message.Contains("کلید میزبان SFTP", StringComparison.Ordinal))
+                return false;
+        }
+        return ex.GetBaseException() is SocketException or TimeoutException
+            || ex is SshConnectionException or SshOperationTimeoutException or IOException or TimeoutException or OperationCanceledException;
+    }
+
+    private static async Task<T> RunWithRetryAsync<T>(int maxAttempts, TimeSpan budget, Func<CancellationToken, Task<T>> action, TransferGuard? guard = null)
+    {
+        using var outerCts = new CancellationTokenSource(budget);
+        Exception? lastError = null;
+        for (int attempt = 0; attempt < maxAttempts; attempt++)
+        {
+            try
+            {
+                return await action(outerCts.Token);
+            }
+            catch (Exception ex) when (guard?.Dispatched != true && attempt + 1 < maxAttempts && IsTransientSftpError(ex, outerCts.Token))
+            {
+                lastError = ex;
+                await Task.Delay(FtpService.RetryDelay(attempt), outerCts.Token);
+            }
+        }
+        throw lastError ?? new IOException("عملیات SFTP پس از چند تلاش ناموفق بود.");
     }
 
     private static SiteProfile Resolve(string siteId)
@@ -65,8 +103,13 @@ internal static class SftpService
 
             relay = new DirectTcpRelay(config.Host!, config.Port > 0 ? config.Port : 22);
             var connection = new ConnectionInfo("127.0.0.1", relay.Port, config.User!, methods.ToArray())
-            { Timeout = TimeSpan.FromMilliseconds(TimeoutMs) };
-            client = new SftpClient(connection) { OperationTimeout = TimeSpan.FromMilliseconds(TimeoutMs) };
+            { Timeout = TimeSpan.FromMilliseconds(ConnectTimeoutMs) };
+            client = new SftpClient(connection)
+            {
+                OperationTimeout = TimeSpan.FromMilliseconds(OperationTimeoutMs),
+                KeepAliveInterval = TimeSpan.FromSeconds(15),
+                BufferSize = 65536
+            };
             client.HostKeyReceived += (_, e) =>
             {
                 observed = "SHA256:" + e.FingerPrintSHA256;
@@ -116,16 +159,21 @@ internal static class SftpService
         try
         {
             var site = Resolve(siteId);
-            using var cts = new CancellationTokenSource(TimeoutMs);
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            await using var session = await TransferMeasurement.Remote(() => ConnectAsync(site, cts.Token));
-            var items = await TransferMeasurement.Remote(() => ListAsync(session.Client, FtpService.NormalizeRemotePath(null, site.RemotePath), cts.Token));
-            sw.Stop();
-            var diag = new FtpDiagnosticInfo { Host = site.Ftp!.Host!, Port = site.Ftp.Port,
-                Encryption = "SFTP / SSH-2", Encoding = "UTF-8", SystemType = "SFTP",
-                ServerType = "SSH", ItemCount = items.Count, RoundtripMs = sw.ElapsedMilliseconds };
-            ActivityLogger.Log("success", $"SFTP برقرار شد ({items.Count} آیتم، {sw.ElapsedMilliseconds}ms).", siteId);
-            return (true, $"SFTP برقرار شد. تعداد آیتم‌ها: {items.Count}", diag);
+            var diag = await RunWithRetryAsync(MetadataAttempts, TimeSpan.FromSeconds(120), async ct =>
+            {
+                await using var session = await TransferMeasurement.Remote(() => ConnectAsync(site, ct));
+                var items = await TransferMeasurement.Remote(() => ListAsync(session.Client, FtpService.NormalizeRemotePath(null, site.RemotePath), ct));
+                sw.Stop();
+                return new FtpDiagnosticInfo
+                {
+                    Host = site.Ftp!.Host!, Port = site.Ftp.Port > 0 ? site.Ftp.Port : 22,
+                    Encryption = "SFTP / SSH-2", Encoding = "UTF-8", SystemType = "SFTP",
+                    ServerType = "SSH", ItemCount = items.Count, RoundtripMs = sw.ElapsedMilliseconds
+                };
+            });
+            ActivityLogger.Log("success", $"SFTP برقرار شد ({diag.ItemCount} آیتم، {diag.RoundtripMs}ms).", siteId);
+            return (true, $"SFTP برقرار شد. تعداد آیتم‌ها: {diag.ItemCount}", diag);
         }
         catch (Exception ex)
         {
@@ -139,9 +187,11 @@ internal static class SftpService
         try
         {
             var site = Resolve(siteId);
-            using var cts = new CancellationTokenSource(TimeoutMs);
-            await using var session = await TransferMeasurement.Remote(() => ConnectAsync(site, cts.Token));
-            var items = await TransferMeasurement.Remote(() => ListAsync(session.Client, FtpService.NormalizeRemotePath(remoteDir, site.RemotePath), cts.Token));
+            var items = await RunWithRetryAsync(MetadataAttempts, TimeSpan.FromSeconds(120), async ct =>
+            {
+                await using var session = await TransferMeasurement.Remote(() => ConnectAsync(site, ct));
+                return await TransferMeasurement.Remote(() => ListAsync(session.Client, FtpService.NormalizeRemotePath(remoteDir, remoteDir == "/" ? null : site.RemotePath), ct));
+            });
             return (true, $"تعداد {items.Count} آیتم دریافت شد.", items);
         }
         catch (Exception ex) { return (false, "خطا در فهرست SFTP: " + ex.Message, null); }
@@ -152,47 +202,72 @@ internal static class SftpService
         try
         {
             var site = Resolve(siteId);
-            using var cts = new CancellationTokenSource(TimeoutMs * 2);
-            await using var session = await TransferMeasurement.Remote(() => ConnectAsync(site, cts.Token));
             var path = FtpService.NormalizeRemotePath(remoteFilePath);
-            var attr = await TransferMeasurement.Remote(() => session.Client.GetAttributesAsync(path, cts.Token));
-            if (attr.Size > maxBytes) return (false, "حجم فایل از سقف نمایش متنی بیشتر است.", null, attr.Size);
-            using var output = new MemoryStream();
-            await TransferMeasurement.Remote(() => session.Client.DownloadFileAsync(path, output, cts.Token));
-            TransferMeasurement.Received(output.Length);
-            return (true, "فایل خوانده شد.", Encoding.UTF8.GetString(output.ToArray()), output.Length);
+            var result = await RunWithRetryAsync(TransferAttempts, FtpService.TransferTimeout(maxBytes), async ct =>
+            {
+                await using var session = await TransferMeasurement.Remote(() => ConnectAsync(site, ct));
+                var attr = await TransferMeasurement.Remote(() => session.Client.GetAttributesAsync(path, ct));
+                if (attr.Size > maxBytes) return (tooLarge: true, size: attr.Size, text: (string?)null);
+                using var output = new MemoryStream();
+                await TransferMeasurement.Remote(() => session.Client.DownloadFileAsync(path, output, ct));
+                TransferMeasurement.Received(output.Length);
+                return (tooLarge: false, size: output.Length, text: new UTF8Encoding(false, true).GetString(output.ToArray()));
+            });
+            if (result.tooLarge) return (false, "حجم فایل از سقف نمایش متنی بیشتر است.", null, result.size);
+            return (true, "فایل خوانده شد.", result.text, result.size);
         }
         catch (Exception ex) { return (false, "خطا در خواندن SFTP: " + ex.Message, null, 0); }
     }
 
-    internal static async Task<(bool success, string message)> WriteFileAsync(string siteId, string remoteFilePath, string content)
-    {
-        try
-        {
-            var site = Resolve(siteId);
-            using var cts = new CancellationTokenSource(TimeoutMs * 4);
-            await using var session = await TransferMeasurement.Remote(() => ConnectAsync(site, cts.Token));
-            using var input = new MemoryStream(Encoding.UTF8.GetBytes(content));
-            await TransferMeasurement.Remote(() => session.Client.UploadFileAsync(input, FtpService.NormalizeRemotePath(remoteFilePath), true, null, cts.Token));
-            TransferMeasurement.Sent(input.Position);
-            return (true, "فایل با SFTP ذخیره شد.");
-        }
-        catch (Exception ex) { return (false, "خطا در نوشتن SFTP: " + ex.Message); }
-    }
-
-    internal static async Task<(bool success, string message)> UploadFileAsync(string siteId, string localFilePath, string remoteRelativePath)
+    internal static async Task<(bool success, string message)> UploadFileAsync(string siteId, string localFilePath,
+        string remoteRelativePath, TransferGuard guard, string? previousHash)
     {
         if (!File.Exists(localFilePath)) return (false, "فایل محلی یافت نشد.");
         try
         {
             var site = Resolve(siteId);
-            using var cts = new CancellationTokenSource(TimeoutMs * 4);
-            await using var session = await TransferMeasurement.Remote(() => ConnectAsync(site, cts.Token));
             var path = FtpService.NormalizeRemotePath(remoteRelativePath);
             if (path.EndsWith('/')) path += Path.GetFileName(localFilePath);
-            await using var input = File.OpenRead(localFilePath);
-            await TransferMeasurement.Remote(() => session.Client.UploadFileAsync(input, path, true, null, cts.Token));
-            TransferMeasurement.Sent(input.Position);
+            long localBytes = new FileInfo(localFilePath).Length;
+            int slash = path.LastIndexOf('/');
+            string stage = $"{(slash > 0 ? path[..slash] : "")}/.10xagents-{Guid.NewGuid().ToString("N")[..12]}.part";
+
+            await RunWithRetryAsync(TransferAttempts, FtpService.TransferTimeout(localBytes), async ct =>
+            {
+                await using var session = await TransferMeasurement.Remote(() => ConnectAsync(site, ct));
+                try
+                {
+                    await using (var input = File.OpenRead(localFilePath))
+                    {
+                        await TransferMeasurement.Remote(() => session.Client.UploadFileAsync(input, stage, true, null, ct));
+                        TransferMeasurement.Sent(input.Position);
+                    }
+                    var exists = await session.Client.ExistsAsync(path, ct);
+                    if (exists != (previousHash != null)) throw new InvalidDataException("وضعیت مقصد تغییر کرده است.");
+                    if (exists)
+                    {
+                        await using var current = session.Client.OpenRead(path);
+                        var digest = Convert.ToHexString(await SHA256.HashDataAsync(current, ct));
+                        if (!string.Equals(digest, previousHash, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("محتوای مقصد تغییر کرده است.");
+                    }
+                    guard.Dispatch();
+                    if (exists)
+                    {
+                        // POSIX rename replaces atomically. Never convert a lost
+                        // rename acknowledgement into a direct overwrite.
+                        await Task.Run(() => session.Client.RenameFile(stage, path, true), ct);
+                    }
+                    else await TransferMeasurement.Remote(() => session.Client.RenameFileAsync(stage, path, ct));
+                    guard.Acknowledge();
+                }
+                catch
+                {
+                    try { if (await session.Client.ExistsAsync(stage, ct)) await session.Client.DeleteFileAsync(stage, ct); } catch { }
+                    throw;
+                }
+                return true;
+            }, guard);
             return (true, "فایل با SFTP آپلود شد.");
         }
         catch (Exception ex) { return (false, "خطا در آپلود SFTP: " + ex.Message); }
@@ -204,52 +279,68 @@ internal static class SftpService
         try
         {
             var site = Resolve(siteId);
-            using var cts = new CancellationTokenSource(TimeoutMs * 4);
-            await using var session = await TransferMeasurement.Remote(() => ConnectAsync(site, cts.Token));
             var path = FtpService.NormalizeRemotePath(remoteFilePath);
             string dest = string.IsNullOrWhiteSpace(targetLocalPath)
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "10XAgents", Path.GetFileName(path))
                 : targetLocalPath;
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             partial = dest + "." + Guid.NewGuid().ToString("N") + ".partial";
-            await using (var output = File.Create(partial)) await TransferMeasurement.Remote(() => session.Client.DownloadFileAsync(path, output, cts.Token));
-            await using var verify = File.OpenRead(partial);
-            var hash = Convert.ToHexString(await SHA256.HashDataAsync(verify, cts.Token));
-            long length = verify.Length;
-            TransferMeasurement.Received(length);
-            verify.Close();
+
+            var result = await RunWithRetryAsync(TransferAttempts, FtpService.TransferTimeout(16 * 1024 * 1024), async ct =>
+            {
+                await using var session = await TransferMeasurement.Remote(() => ConnectAsync(site, ct));
+                await using (var output = File.Create(partial))
+                    await TransferMeasurement.Remote(() => session.Client.DownloadFileAsync(path, output, ct));
+                await using var verify = File.OpenRead(partial);
+                var hash = Convert.ToHexString(await SHA256.HashDataAsync(verify, ct));
+                long length = verify.Length;
+                TransferMeasurement.Received(length);
+                return (length, hash);
+            });
+
             File.Move(partial, dest, true);
             partial = null;
-            return (true, "فایل با SFTP دانلود شد.", new FtpDownloadResult { ExportPath = dest, Bytes = length, Sha256 = hash });
+            return (true, "فایل با SFTP دانلود شد.", new FtpDownloadResult { ExportPath = dest, Bytes = result.length, Sha256 = result.hash });
         }
         catch (Exception ex) { return (false, "خطا در دانلود SFTP: " + ex.Message, null); }
         finally { try { if (partial != null && File.Exists(partial)) File.Delete(partial); } catch { } }
     }
 
-    internal static async Task<(bool success, string message)> DeleteAsync(string siteId, string remotePath, bool isDirectory)
+    internal static async Task<(bool success, string message)> DeleteAsync(string siteId, string remotePath, bool isDirectory, TransferGuard guard)
     {
         try
         {
             var site = Resolve(siteId);
-            using var cts = new CancellationTokenSource(TimeoutMs);
-            await using var session = await TransferMeasurement.Remote(() => ConnectAsync(site, cts.Token));
             var path = FtpService.NormalizeRemotePath(remotePath);
-            if (isDirectory) await TransferMeasurement.Remote(() => session.Client.DeleteDirectoryAsync(path, cts.Token));
-            else await TransferMeasurement.Remote(() => session.Client.DeleteFileAsync(path, cts.Token));
+            await RunWithRetryAsync(MetadataAttempts, TimeSpan.FromSeconds(120), async ct =>
+            {
+                await using var session = await TransferMeasurement.Remote(() => ConnectAsync(site, ct));
+                guard.DispatchDelete(path);
+                if (isDirectory) await TransferMeasurement.Remote(() => session.Client.DeleteDirectoryAsync(path, ct));
+                else await TransferMeasurement.Remote(() => session.Client.DeleteFileAsync(path, ct));
+                guard.Acknowledge();
+                return true;
+            }, guard);
             ActivityLogger.Log("warn", $"حذف SFTP: {path}", siteId);
             return (true, "مورد از SFTP حذف شد.");
         }
         catch (Exception ex) { return (false, "خطا در حذف SFTP: " + ex.Message); }
     }
 
-    internal static async Task<(bool success, string message)> CreateDirectoryAsync(string siteId, string remoteDir)
+    internal static async Task<(bool success, string message)> CreateDirectoryAsync(string siteId, string remoteDir, TransferGuard guard)
     {
         try
         {
             var site = Resolve(siteId);
-            using var cts = new CancellationTokenSource(TimeoutMs);
-            await using var session = await TransferMeasurement.Remote(() => ConnectAsync(site, cts.Token));
-            await TransferMeasurement.Remote(() => session.Client.CreateDirectoryAsync(FtpService.NormalizeRemotePath(remoteDir), cts.Token));
+            var path = FtpService.NormalizeRemotePath(remoteDir);
+            await RunWithRetryAsync(MetadataAttempts, TimeSpan.FromSeconds(120), async ct =>
+            {
+                await using var session = await TransferMeasurement.Remote(() => ConnectAsync(site, ct));
+                guard.Dispatch();
+                await TransferMeasurement.Remote(() => session.Client.CreateDirectoryAsync(path, ct));
+                guard.Acknowledge();
+                return true;
+            }, guard);
             return (true, "پوشه با SFTP ساخته شد.");
         }
         catch (Exception ex) { return (false, "خطا در ساخت پوشه SFTP: " + ex.Message); }

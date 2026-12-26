@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
+import {gitExecutable} from './mind-changes.mjs';
 const execute = promisify(execFile);
 const digest = value => createHash('sha256').update(value).digest('hex');
 const same = (a,b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
@@ -35,7 +36,7 @@ export class WorktreeManager {
   }
   async git(cwd, args, extra = {}) {
     try {
-      const result = await execute('git', ['-c','core.fsmonitor=false','-c','core.autocrlf=false','-c',`safe.directory=${path.resolve(cwd).replaceAll('\\','/')}`,'-c',`core.hooksPath=${path.join(this.state,'empty-hooks')}`,'-C',cwd,...args], {
+      const result = await execute(gitExecutable, ['-c','core.fsmonitor=false','-c','core.autocrlf=false','-c',`safe.directory=${path.resolve(cwd).replaceAll('\\','/')}`,'-c',`core.hooksPath=${path.join(this.state,'empty-hooks')}`,'-C',cwd,...args], {
         windowsHide:true, maxBuffer:32*1024*1024, timeout:60000, ...extra,
         env:{...process.env,...extra.env},
       });
@@ -218,6 +219,49 @@ export class WorktreeManager {
     for(const worker of workers){try{await this.git(assignment.worktreePath,['merge','--no-edit',worker.branch],{env:{GIT_AUTHOR_NAME:'10X Integration',GIT_AUTHOR_EMAIL:'integration@localhost',GIT_COMMITTER_NAME:'10X Integration',GIT_COMMITTER_EMAIL:'integration@localhost'}});}catch(e){return {...await this.report(assignment.assignmentId),conflict:true,error:e.message};}}
     return {...await this.report(assignment.assignmentId),conflict:false,needsAcceptanceChecks:true};
   }
+}
+
+export function verifyHandoffManifest(manifest, baseDir) {
+  if (!manifest || !Array.isArray(manifest.files) || !manifest.files.length) {
+    return { ok: false, verifiedCount: 0, issues: [{ type: 'invalid_manifest', message: 'Manifest must include a non-empty files array.' }] };
+  }
+  const realBase = fs.realpathSync(path.resolve(baseDir));
+  const prefix = realBase.toLowerCase().endsWith(path.sep) ? realBase.toLowerCase() : realBase.toLowerCase() + path.sep;
+  const issues = [];
+  let verifiedCount = 0;
+  for (const entry of manifest.files) {
+    const rel = String(entry?.path || '').replaceAll('\\', '/');
+    if (!rel || path.isAbsolute(rel) || rel.split('/').some(seg => !seg || seg === '.' || seg === '..')) {
+      issues.push({ type: 'invalid_path', path: rel, message: 'Manifest entry path escaped base directory or is invalid.' });
+      continue;
+    }
+    const target = path.resolve(realBase, rel);
+    if (!target.toLowerCase().startsWith(prefix)) {
+      issues.push({ type: 'path_escape', path: rel, message: 'Resolved path escapes base directory.' });
+      continue;
+    }
+    if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+      issues.push({ type: 'missing_file', path: rel, message: 'Manifest file is missing.' });
+      continue;
+    }
+    const realTarget = fs.realpathSync(target);
+    if (!realTarget.toLowerCase().startsWith(prefix)) {
+      issues.push({ type: 'symlink_escape', path: rel, message: 'Symlink escapes base directory.' });
+      continue;
+    }
+    const bytes = fs.readFileSync(realTarget);
+    if (Number.isInteger(entry.bytes) && bytes.length !== entry.bytes) {
+      issues.push({ type: 'size_mismatch', path: rel, expected: entry.bytes, actual: bytes.length });
+      continue;
+    }
+    const actualSha = digest(bytes);
+    if (typeof entry.sha256 === 'string' && actualSha !== entry.sha256.toLowerCase()) {
+      issues.push({ type: 'hash_mismatch', path: rel, expected: entry.sha256.toLowerCase(), actual: actualSha });
+      continue;
+    }
+    verifiedCount++;
+  }
+  return { ok: issues.length === 0, verifiedCount, issues };
 }
 
 async function cli() {

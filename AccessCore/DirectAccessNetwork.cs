@@ -72,7 +72,7 @@ public static class DirectAccessNetwork
         {
             cancellationToken.ThrowIfCancellationRequested();
             using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            attempt.CancelAfter(TimeSpan.FromSeconds(7));
+            attempt.CancelAfter(TimeSpan.FromSeconds(15));
             try
             {
                 return await connect(candidates[i], attempt.Token);
@@ -96,6 +96,8 @@ public static class DirectAccessNetwork
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         try
         {
+            socket.NoDelay = true;
+            socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
             socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)31,
                 IPAddress.HostToNetworkOrder(adapter.Index));
             socket.Bind(new IPEndPoint(adapter.Address, 0));

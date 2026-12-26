@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import http from 'node:http';
+import { TransferControl } from './transfer-control.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,12 +40,13 @@ function legacyKeyInUse(root,id) {
   return fs.existsSync(dir) && fs.readdirSync(dir).filter(f=>f.endsWith('.json')).some(f=>active(JSON.parse(fs.readFileSync(path.join(dir,f),'utf8'))));
 }
 
-export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,accessBridge,apiBridge,accessClient,uiRoot=path.join(appRoot,'UI')}={}) {
+export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,accessBridge,apiBridge,accessClient,trackingProjection,uiRoot=path.join(appRoot,'UI')}={}) {
   if(!Number.isInteger(port)||port<0||port>65535)throw new ActionError('Invalid port');
   if(launchFile&&!path.isAbsolute(launchFile))throw new ActionError('Launch file must be absolute');
-  const projects = new ProjectRegistry(dataRoot);
+  const projects = await ProjectRegistry.open(dataRoot,trackingProjection);
   const journal = new RequestJournal(dataRoot);
   const access = accessClient || new AccessClient({nativeBridge:accessBridge});
+  const transfers = new TransferControl(dataRoot, access, projects);
   const apiAction=async input=>{
     if(!apiBridge)throw new ActionError('مخزن API فقط در برنامهٔ ویندوزی خصوصی در دسترس است.',503);
     const action=String(input.action||'');
@@ -100,9 +102,9 @@ export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,
         if(typeof action!=='string')throw new ActionError('Invalid action',400);
         if(action.startsWith('access_')){
           const operation=action==='access_test'?'test_connection':action==='access_credential_types'?'list_site_credentials':action==='access_site_metadata'?'get_site_metadata':action.slice(7);
-          const run=()=>access.action(input);
+          const run=()=>transfers.action(input,scope.getStore());
           if(Object.hasOwn(operations,operation)){
-            data=await observe(operation,{site_id:input.siteId,remote_path:input.remotePath,service:input.service,operation:input.operation,module:input.module,function:input.function},run);
+            data=await observe(operation,{site_id:input.siteId,remote_path:input.remotePath||input.destinationPath,event_id:input.operationId||input.eventId,service:input.service,operation:input.operation,module:input.module,function:input.function},run);
           }else data=await run();
         }
         else if(action.startsWith('api_'))data=await apiAction(input);
@@ -117,17 +119,22 @@ export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,
         return send(200,{ok:true,data});
       }
       if(req.method!=='GET')return send(405,{ok:false,error:'Method not allowed'});
-      if(url.pathname==='/api/state')return send(200,{ok:true,version:'0.4.5',mode:'access-center',projects:projects.list()});
+      if(url.pathname==='/api/state')return send(200,{ok:true,version:'0.4.6',mode:'access-center',projects:projects.list()});
       if(url.pathname==='/api/telemetry'){
-        const siteList=await access.listSites().catch(()=>({sites:[]}));
-        return send(200,{ok:true,health:{backendStatus:'Connected',version:'0.4.5',sitesCount:(siteList.sites||[]).length,mcpLauncher:'Healthy'}});
+        try{
+          const siteList=await access.listSites();
+          if(siteList?.success===false||!Array.isArray(siteList?.sites))throw new ActionError('Invalid site catalog response',503);
+          return send(200,{ok:true,health:{backendStatus:'Connected',version:'0.4.6',sitesCount:siteList.sites.length,mcpLauncher:'Unknown'}});
+        }catch(err){
+          return send(200,{ok:true,health:{backendStatus:'Degraded',version:'0.4.6',sitesCount:null,mcpLauncher:'Unknown',error:String(err?.message||'Site inventory unavailable').slice(0,240)}});
+        }
       }
       if(url.pathname==='/api/projects')return send(200,{ok:true,data:await observe('list_projects',{},()=>({projects:projects.list()}))});
       if(url.pathname==='/api/project-context'){
         const id=url.searchParams.get('id');
         return send(200,{ok:true,data:await observe('get_project_context',{project_id:id},()=>({project:projects.get(id)}))});
       }
-      if(url.pathname==='/api/access/identity')return send(200,{ok:true,data:await access.identity()});
+      if(url.pathname==='/api/access/identity')return send(200,{ok:true,data:{...await access.identity(),transferProtocol:3}});
       if(url.pathname==='/api/access/site'){
         const id=url.searchParams.get('id');
         return send(200,{ok:true,data:await observe('get_site',{site_id:id},()=>access.getSite(id))});
@@ -138,7 +145,7 @@ export async function startServer({port=0,dataRoot=defaultDataRoot(),launchFile,
       res.writeHead(200,{'Content-Type':asset[1],'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Permissions-Policy':'microphone=(), camera=()','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});res.end(fs.readFileSync(file));
     }catch(e){if(!res.headersSent)send(e.status||500,{ok:false,error:e.status?e.message:'Runtime operation failed: '+e.message});else res.end();}
   });
-  server.requestTimeout=20000;server.headersTimeout=10000;
+  server.requestTimeout=60000;server.headersTimeout=15000;server.timeout=0;
   try {await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});}catch(e){throw e;}
   const boundPort=server.address().port;authority=`127.0.0.1:${boundPort}`;origin='http://'+authority;
   const launch={url:origin+'/?key='+launchKey,port:boundPort,pid:process.pid};

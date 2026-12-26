@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="Fixture.cs" />
     <ProjectReference Include="..\..\10XMultiSpace.csproj" />
   </ItemGroup>
 </Project>

@@ -9,7 +9,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>10XAgents</AssemblyName>
     <RootNamespace>TenXMultiSpace</RootNamespace>
-    <Version>0.4.5</Version>
+    <Version>0.4.6</Version>
     <Product>10XAgents - Private Access Center</Product>
     <Company>10X Ecosystem (Milad Mahmoudi)</Company>
     <ApplicationIcon>app-icon.ico</ApplicationIcon>
@@ -36,7 +36,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Update="runtime\server.mjs;runtime\access-client.mjs;runtime\native-accounts-bridge.mjs;runtime\access-mcp.mjs;runtime\project-registry.mjs;runtime\request-trace.mjs"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory><CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory></None>
+    <None Update="runtime\server.mjs;runtime\access-client.mjs;runtime\native-accounts-bridge.mjs;runtime\access-mcp.mjs;runtime\project-registry.mjs;runtime\request-trace.mjs;runtime\mind-changes.mjs;runtime\transfer-control.mjs;runtime\worktrees.mjs"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory><CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory></None>
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="McpLauncher\10XAgents.Mcp.csproj" ReferenceOutputAssembly="false" />
@@ -45,6 +45,25 @@
     <FrameworkReference Update="Microsoft.WindowsDesktop.App.WindowsForms" RuntimeFrameworkVersion="8.0.29" />
   </ItemGroup>
 
+  <!-- Use only the already verified x64 Node 24.18.0. Allow an offline
+       mirror via -p:TenXNodePath=... without changing the pinned digest. -->
+  <PropertyGroup>
+    <TenXNodePath Condition="'$(TenXNodePath)' == ''">E:\10xMind\integrations\10xagents\runtime\node.exe</TenXNodePath>
+  </PropertyGroup>
+  <Target Name="ValidateTenXNode" BeforeTargets="PrepareForPublish">
+    <Error Condition="!$([System.IO.Path]::IsPathFullyQualified('$(TenXNodePath)')) Or !Exists('$(TenXNodePath)')" Text="An absolute local TenXNodePath to verified Node 24.18.0 is required." />
+    <GetFileHash Files="$(TenXNodePath)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_TenXNode" />
+    </GetFileHash>
+    <Error Condition="'%(_TenXNode.FileHash)' != '9A4EB5F1C29C6A2E93852EAD46B999E284A6A5CA8BAB4D4E241D587D025A52DE'" Text="TenXNodePath SHA256 mismatch." />
+  </Target>
+  <Target Name="PublishTenXNode" AfterTargets="PublishMcpLauncher" DependsOnTargets="ValidateTenXNode">
+    <Copy SourceFiles="@(_TenXNode)" DestinationFolder="$(PublishDir)runtime" />
+    <GetFileHash Files="$(PublishDir)runtime\node.exe" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_TenXPublishedNode" />
+    </GetFileHash>
+    <Error Condition="'%(_TenXPublishedNode.FileHash)' != '9A4EB5F1C29C6A2E93852EAD46B999E284A6A5CA8BAB4D4E241D587D025A52DE'" Text="Published Node SHA256 mismatch." />
+  </Target>
   <Target Name="PublishMcpLauncher" AfterTargets="Publish">
     <MSBuild Projects="McpLauncher\10XAgents.Mcp.csproj" Targets="Publish"
              Properties="Configuration=$(Configuration);PublishDir=$([System.IO.Path]::GetFullPath('$(PublishDir)', '$(MSBuildProjectDirectory)'))" />

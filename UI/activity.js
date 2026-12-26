@@ -14,7 +14,7 @@
   }
   function create({esc,icon,button,render,getSystemInfo}){
     let logs=[],offset=0,total=0,ready=false,error='',loading=false,attention=false,summary=null;
-    const defaultInfo={backendStatus:'آماده و متصل',networkAdapter:'مسیر مستقیم فیزیکی',sitesCount:null,mcpHealth:'آماده (Ready)'};
+    const defaultInfo={backendStatus:'نامعلوم',networkAdapter:'نامعلوم',sitesCount:null,mcpHealth:'نامعلوم'};
     let refreshTimer=null;
     async function read(next=0,nextAttention=attention){
       if(loading)return;loading=true;error='';render();
@@ -22,19 +22,15 @@
         const response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',signal:AbortSignal.timeout(20000),body:JSON.stringify({action:'access_history',timeline:true,attention:nextAttention,offset:next,limit:size})});
         const result=await response.json();if(!response.ok||!result.ok||!result.data?.success||!Array.isArray(result.data.logs))throw Error(result.error||'خواندن رویدادها ناموفق بود.');
         logs=result.data.logs;offset=next;total=result.data.total;ready=true;attention=nextAttention;summary=result.data.summary;
-      }catch(e){error=e.message;}finally{loading=false;render();}
+      }catch(e){ready=false;error=e.message;logs=[];summary=null;total=0;}finally{loading=false;render();}
     }
     function startAutoRefresh(){
       if(typeof setInterval==='undefined'||typeof document==='undefined'||refreshTimer)return;
       refreshTimer=setInterval(async()=>{
-        if(!loading&&ready&&!document.hidden){
-          try{
-            const res=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',signal:AbortSignal.timeout(10000),body:JSON.stringify({action:'access_history',timeline:true,attention,offset,limit:size})});
-            const r=await res.json();
-            if(r.ok&&r.data?.success&&Array.isArray(r.data.logs)){
-              logs=r.data.logs;total=r.data.total;summary=r.data.summary;render();
-            }
-          }catch{}
+        if(!loading&&!document.hidden && location.hash.match(/^(#activity)?$/) &&
+           !document.querySelector('dialog[open]') &&
+           !document.activeElement?.matches('input,textarea,select,[contenteditable]')){
+          await read(offset,attention);
         }
       },15000);
     }
@@ -55,13 +51,15 @@
     }
     function telemetryDashboard(){
       const systemInfo=Object.assign({},defaultInfo,typeof getSystemInfo==='function'?getSystemInfo():{});
-      const count=summary?.count||(ready?total:0);
-      const failed=summary?.failed||0;
+      if(error)systemInfo.backendStatus='ارتباط با هسته تأیید نشد';
+      const count=summary?.count??(ready?total:0);
+      const failed=summary?.failed??null;
       const successCount=Math.max(0,count-failed);
-      const successRate=count>0?(((successCount/count)*100).toFixed(1)):'۱۰۰';
+      const successRate=ready&&count>0&&Number.isFinite(failed)?(((successCount/count)*100).toFixed(1)):null;
+      const successRateText=successRate!==null?`${number.format(successRate)}٪`:'—';
       const sentBytes=summary?.sent||0;
       const recvBytes=summary?.received||0;
-      const progressPct=count>0?Math.min(100,Math.max(5,(successCount/count)*100)):100;
+      const progressPct=successRate!==null?Math.min(100,Math.max(0,(successCount/count)*100)):0;
       const sitesDisplay=systemInfo.sitesCount!=null?`${number.format(systemInfo.sitesCount)} سایت`:'—';
       return `<section class="telemetry-dashboard" aria-label="داشبورد تله‌متری زنده">
         <div class="telemetry-header">
@@ -77,10 +75,10 @@
               <span class="card-icon">${icon('Activity')}</span>
               <h3>سلامت و اتصال سیستم</h3>
             </div>
-            <div class="metric-row"><span class="metric-label">وضعیت هسته:</span><span class="metric-val status-good">${esc(systemInfo.backendStatus)}</span></div>
+            <div class="metric-row"><span class="metric-label">وضعیت هسته:</span><span class="metric-val">${esc(systemInfo.backendStatus)}</span></div>
             <div class="metric-row"><span class="metric-label">مسیر شبکه مستقیم:</span><span class="metric-val" dir="ltr">${esc(systemInfo.networkAdapter)}</span></div>
             <div class="metric-row"><span class="metric-label">سایت‌های فعال:</span><span class="metric-val highlight">${esc(sitesDisplay)}</span></div>
-            <div class="metric-row"><span class="metric-label">سرور لانچر MCP:</span><span class="metric-val status-good">${esc(systemInfo.mcpHealth)}</span></div>
+            <div class="metric-row"><span class="metric-label">سرور لانچر MCP:</span><span class="metric-val">${esc(systemInfo.mcpHealth)}</span></div>
           </div>
           <div class="telemetry-card task-card">
             <div class="card-head">
@@ -89,10 +87,10 @@
             </div>
             <div class="task-summary-numbers">
               <div class="stat-cell"><span class="stat-num">${number.format(count)}</span><span class="stat-label">کل درخواست‌ها</span></div>
-              <div class="stat-cell"><span class="stat-num status-good">${number.format(successRate)}٪</span><span class="stat-label">نرخ موفقیت</span></div>
+              <div class="stat-cell"><span class="stat-num status-good">${esc(successRateText)}</span><span class="stat-label">نرخ موفقیت</span></div>
               <div class="stat-cell"><span class="stat-num ${failed>0?'status-danger':'status-muted'}">${number.format(failed)}</span><span class="stat-label">خطا / توجه</span></div>
             </div>
-            <div class="progress-bar-container" data-tip="نسبت پایداری: ${number.format(successRate)}٪">
+            <div class="progress-bar-container" data-tip="نسبت پایداری: ${esc(successRateText)}">
               <div class="progress-bar" style="width: ${progressPct}%;"></div>
             </div>
           </div>

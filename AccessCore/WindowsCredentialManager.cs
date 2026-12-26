@@ -100,6 +100,7 @@ public static class WindowsCredentialManager
 
         if (!CredRead(targetName, CRED_TYPE_GENERIC, 0, out IntPtr credPtr) || credPtr == IntPtr.Zero)
         {
+            if (Marshal.GetLastWin32Error() != 1168) throw new System.IO.IOException("خواندن اعتبارنامه ناموفق بود.");
             return (false, string.Empty, string.Empty);
         }
 
@@ -117,10 +118,6 @@ public static class WindowsCredentialManager
             }
 
             return (true, userName, secret);
-        }
-        catch
-        {
-            return (false, string.Empty, string.Empty);
         }
         finally
         {
@@ -141,6 +138,7 @@ public static class WindowsCredentialManager
 
         if (!CredEnumerate(filter, 0, out uint count, out IntPtr pArray) || pArray == IntPtr.Zero)
         {
+            if (Marshal.GetLastWin32Error() != 1168) throw new System.IO.IOException("خواندن فهرست اعتبارنامه‌ها ناموفق بود.");
             return list;
         }
 
@@ -167,10 +165,6 @@ public static class WindowsCredentialManager
                     LastWritten = lastWritten
                 });
             }
-        }
-        catch
-        {
-            // Silently return what we have
         }
         finally
         {

@@ -227,7 +227,101 @@ public static class SiteManager
         }
     }
 
+    internal static TransferGuard OpenTransfer(string id)
+    {
+        EnsureConfigured();
+        lock (Sync)
+        {
+            if (!Sites.TryGetValue(id, out var site) || site.Ftp == null || string.IsNullOrWhiteSpace(site.Ftp.Host))
+                throw new InvalidDataException("اتصال انتقال برای سایت تعریف نشده است.");
+            string root = Path.GetDirectoryName(_configFile!)!;
+            string endpoint = TransferGuard.Scope(site.Ftp);
+            foreach (var alias in Sites.Values.Where(s => s.Ftp != null && TransferGuard.Scope(s.Ftp) == endpoint))
+            {
+                string legacy = Path.Combine(root, "pending-" + TransferGuard.Digest(alias.Id.ToUpperInvariant()) + ".lock");
+                if (File.Exists(legacy)) throw new IOException("قفل قدیمی بدون شناسهٔ معتبر است. رفع خودکار مجاز نیست.");
+            }
+            var network = DirectAccessNetwork.ConfiguredId();
+            return new TransferGuard(root, site.Id, endpoint)
+            {
+                StillCurrent = () =>
+                {
+                    lock (Sync) return Sites.TryGetValue(id, out var current) && ReferenceEquals(site, current)
+                        && DirectAccessNetwork.ConfiguredId() == network;
+                }
+            };
+        }
+    }
+
+    private static TransferGuard? ProtectProfile(string id)
+    {
+        if (!Sites.TryGetValue(id, out var existing) || existing.Ftp == null) return null;
+        var guard = OpenTransfer(id);
+        try { guard.RequireFree(); return guard; }
+        catch { guard.Dispose(); throw; }
+    }
+
+    // A process-local transaction spanning both stores. Keep the original
+    // credential only in memory. Restore in reverse order if any step fails.
+    private sealed class CredentialChanges : IDisposable
+    {
+        private readonly Stack<(string target, bool exists, string user, string secret)> previous = new();
+
+        internal void Write(string target, string? user, string? secret, bool remove = false)
+        {
+            if (!remove && string.IsNullOrEmpty(secret)) return;
+            var old = WindowsCredentialManager.GetCredential(target);
+            if (remove && !old.exists) return;
+            previous.Push((target, old.exists, old.userName, old.secret));
+            bool changed = remove ? WindowsCredentialManager.DeleteCredential(target)
+                : WindowsCredentialManager.SetCredential(target, user ?? "", secret!, "10XAgents site credential");
+            if (!changed || WindowsCredentialManager.GetCredential(target) != (!remove, remove ? "" : user ?? "", remove ? "" : secret))
+                throw new IOException("ثبت و بازخوانی اعتبارنامه تأیید نشد.");
+        }
+
+        internal void Commit() => previous.Clear();
+
+        public void Dispose()
+        {
+            bool restored = true;
+            while (previous.TryPop(out var old))
+            {
+                try
+                {
+                    var expected = (old.exists, old.user, old.secret);
+                    if (WindowsCredentialManager.GetCredential(old.target) == expected) continue;
+                    if (old.exists) WindowsCredentialManager.SetCredential(old.target, old.user, old.secret, "10XAgents site credential");
+                    else WindowsCredentialManager.DeleteCredential(old.target);
+                    restored &= WindowsCredentialManager.GetCredential(old.target) == expected;
+                }
+                catch { restored = false; }
+            }
+            if (!restored) throw new IOException("بازگردانی همهٔ اعتبارنامه‌ها تأیید نشد. پیش از اتصال، اعتبارنامه‌ها را بررسی کنید.");
+        }
+    }
+
+    internal static void SaveCredential(string id, string kind, string user, string secret)
+    {
+        lock (Sync)
+        {
+            using var guard = ProtectProfile(id);
+            var site = GetSite(id) ?? throw new InvalidDataException("سایت یافت نشد.");
+            using var changes = new CredentialChanges();
+            changes.Write(Target(site.Id, kind), user, secret);
+            site.UpdatedAt = DateTime.Now;
+            RefreshCredentialFlags(site);
+            Persist(_configFile!, new Dictionary<string, SiteProfile>(Sites, StringComparer.OrdinalIgnoreCase) { [site.Id] = site });
+            changes.Commit();
+            Sites[site.Id] = site;
+        }
+    }
+
     public static SiteProfile? GetResolvedSite(string id)
+    {
+        lock (Sync) return ResolveCredentials(id);
+    }
+
+    private static SiteProfile? ResolveCredentials(string id)
     {
         var site = GetSite(id);
         if (site == null) return null;
@@ -242,21 +336,45 @@ public static class SiteManager
         return site;
     }
 
-    public static SiteProfile SaveSite(string id, SiteProfile incoming)
+    public static SiteProfile SaveSite(string id, SiteProfile incoming, bool clearSsh = false, bool clearDatabase = false)
     {
         EnsureConfigured();
         ValidateId(id);
         if (incoming == null) throw new ArgumentNullException(nameof(incoming));
         lock (Sync)
         {
+            using var guard = ProtectProfile(id);
+            using var changes = new CredentialChanges();
             var site = Clone(incoming);
+            Sites.TryGetValue(id, out var prior);
+            if (clearSsh) site.Ssh = null;
+            if (clearDatabase) site.Database = null;
+            // Never carry a saved password silently to a different endpoint.
+            void CheckBinding(string key, bool changed, string? replacement)
+            {
+                if (changed && string.IsNullOrEmpty(replacement) && WindowsCredentialManager.GetCredential(Target(id, key)).exists)
+                    throw new InvalidDataException("برای تغییر مقصد، اعتبارنامهٔ تازه لازم است.");
+            }
+            if (site.Ftp != null)
+            {
+                bool changed = prior?.Ftp == null || TransferGuard.Scope(prior.Ftp) != TransferGuard.Scope(site.Ftp)
+                    || prior.Ftp.User != site.Ftp.User || TransferProtocol.Resolve(prior.Ftp) != TransferProtocol.Resolve(site.Ftp);
+                CheckBinding("ftp", changed, site.Ftp.Password);
+                CheckBinding("sftp_key_passphrase", changed || prior?.Ftp?.PrivateKeyPath != site.Ftp.PrivateKeyPath, site.Ftp.PrivateKeyPassphrase);
+            }
+            if (site.Ssh != null) CheckBinding("ssh", prior?.Ssh?.Host != site.Ssh.Host || prior?.Ssh?.Port != site.Ssh.Port
+                || prior?.Ssh?.Username != site.Ssh.Username, site.Ssh.Password);
+            if (site.Database != null) CheckBinding("db", prior?.Database?.Host != site.Database.Host || prior?.Database?.Port != site.Database.Port
+                || prior?.Database?.User != site.Database.User, site.Database.Password);
+            if (site.Cpanel != null) CheckBinding("cpanel_api", prior?.Cpanel?.Url != site.Cpanel.Url ||
+                prior?.Cpanel?.Username != site.Cpanel.Username, site.Cpanel.ApiToken);
             site.Id = id.ToLowerInvariant();
             site.UpdatedAt = DateTime.Now;
-            StoreSecret(site.Ftp?.Password, site.Id, "ftp", site.Ftp?.User);
-            StoreSecret(site.Ftp?.PrivateKeyPassphrase, site.Id, "sftp_key_passphrase", site.Ftp?.User);
-            StoreSecret(site.Cpanel?.ApiToken, site.Id, "cpanel_api", site.Cpanel?.Username);
-            StoreSecret(site.Ssh?.Password, site.Id, "ssh", site.Ssh?.Username);
-            StoreSecret(site.Database?.Password, site.Id, "db", site.Database?.User);
+            changes.Write(Target(site.Id, "ftp"), site.Ftp?.User, site.Ftp?.Password);
+            changes.Write(Target(site.Id, "sftp_key_passphrase"), site.Ftp?.User, site.Ftp?.PrivateKeyPassphrase);
+            changes.Write(Target(site.Id, "cpanel_api"), site.Cpanel?.Username, site.Cpanel?.ApiToken);
+            changes.Write(Target(site.Id, "ssh"), site.Ssh?.Username, site.Ssh?.Password, remove: clearSsh);
+            changes.Write(Target(site.Id, "db"), site.Database?.User, site.Database?.Password, remove: clearDatabase);
             if (site.Ftp != null) site.Ftp.Password = null;
             if (site.Ftp != null) site.Ftp.PrivateKeyPassphrase = null;
             if (site.Cpanel != null) site.Cpanel.ApiToken = null;
@@ -265,6 +383,7 @@ public static class SiteManager
             RefreshCredentialFlags(site);
             var staged = new Dictionary<string, SiteProfile>(Sites, StringComparer.OrdinalIgnoreCase) { [site.Id] = site };
             Persist(_configFile!, staged);
+            changes.Commit();
             Sites[site.Id] = site;
             return Clone(site);
         }
@@ -280,23 +399,20 @@ public static class SiteManager
             if (!Sites.ContainsKey(id)) return false;
             var staged = new Dictionary<string, SiteProfile>(Sites, StringComparer.OrdinalIgnoreCase);
             staged.Remove(id);
+            using var guard = ProtectProfile(id);
+            using var changes = new CredentialChanges();
+            string prefix = $"10XAgents:{id}:";
+            var targets = WindowsCredentialManager.ListCredentials(prefix).Select(c => c.TargetName)
+                .Where(name => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                .Concat(new[] { "ftp", "sftp_key_passphrase", "cpanel_api", "ssh", "db" }.Select(kind => Target(id, kind)))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            foreach (string target in targets) changes.Write(target, null, null, remove: true);
             Persist(_configFile!, staged);
+            changes.Commit();
             Sites.Remove(id);
-            foreach (string kind in new[] { "ftp", "sftp_key_passphrase", "cpanel_api", "ssh", "db" })
-                WindowsCredentialManager.DeleteCredential(Target(id, kind));
-            string prefix=$"10XAgents:{id}:";
-            foreach(var entry in WindowsCredentialManager.ListCredentials(prefix))
-                if(entry.TargetName.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))WindowsCredentialManager.DeleteCredential(entry.TargetName);
             ActivityLogger.Log("warn", $"پروفایل سایت {id} و اعتبارنامه‌های متعلق به 10XAgents حذف شد.", id);
             return true;
         }
-    }
-
-    private static void StoreSecret(string? secret, string id, string kind, string? user)
-    {
-        if (!string.IsNullOrEmpty(secret) &&
-            !WindowsCredentialManager.SetCredential(Target(id, kind), user ?? "", secret, $"10XAgents {kind} for {id}"))
-            throw new IOException("ذخیرهٔ اعتبارنامه در Windows Credential Manager ناموفق بود.");
     }
 
     private static void Persist(string file, Dictionary<string, SiteProfile> sites)

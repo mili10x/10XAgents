@@ -5,12 +5,20 @@ import {scope} from './request-trace.mjs';
 export class NativeAccountsBridge {
   constructor(output=process.stdout,kind='account'){this.output=output;this.kind=kind;this.pending=new Map();this.closed=false;}
   label(){return this.kind==='access'?'هستهٔ داخلی دسترسی‌های 10XAgents':this.kind==='api'?'مخزن API ویندوز':'کنترلر حساب ویندوز';}
+  timeoutFor(action){
+    if(action==='isolated_oauth_login')return 90000;
+    if(this.kind==='api'&&action==='api_complete')return 650000;
+    if(this.kind!=='access')return 30000;
+    if(['access_ftp_upload','access_ftp_download','access_ftp_write','access_ftp_copy','access_ftp_move','access_ftp_delete','access_ftp_pending','access_ftp_resolve','access_ftp_verify'].includes(action))return 900000;
+    if(['access_ftp_read','access_ftp_list','access_test','access_ftp_mkdir','access_cpanel_call','access_site_metadata'].includes(action))return 180000;
+    return 45000;
+  }
   call(action,payload={}){
     if(this.closed)throw new ActionError(this.label()+' بسته شده است.',503);
     if(this.pending.size>=16)throw new ActionError('درخواست‌های '+this.label()+' در صف هستند.',503);
     const id=randomUUID();
     return new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{this.pending.delete(id);reject(new ActionError(this.label()+' پاسخ نداد؛ وضعیت را تازه بخوانید.',503));},action==='isolated_oauth_login'?90000:this.kind==='api'&&action==='api_complete'?650000:this.kind==='access'?35000:30000);
+      const timer=setTimeout(()=>{this.pending.delete(id);reject(new ActionError(this.label()+' پاسخ نداد؛ وضعیت را تازه بخوانید.',503));},this.timeoutFor(action));
       const trace=this.kind==='access'?scope.getStore():null;
       this.pending.set(id,{resolve,reject,timer,trace});
       try{this.output.write(JSON.stringify({type:`tenx:${this.kind}_request`,id,action,payload,...(trace?{requestId:trace.id}:{})})+'\n');}

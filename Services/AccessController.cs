@@ -14,13 +14,14 @@ namespace TenXMultiSpace.Services;
 // Site summaries deliberately contain no password or token values.
 public static class AccessController
 {
-    private static object Backend() => new {owner="10XAgents",mode="in_process",version=typeof(AccessController).Assembly.GetName().Version?.ToString(),pid=Environment.ProcessId,registry=SiteManager.ConfigFilePath,credentialPrefix="10XAgents:",capabilities=new[]{"sites","site","test","list","read","write","upload","download","mkdir","copy","move","delete","activity","cpanel-uapi","site-metadata"}};
+    private static string Revision(SiteProfile site) => site.UpdatedAt?.ToUniversalTime().Ticks.ToString() ?? "";
+    private static object Backend() => new {owner="10XAgents",mode="in_process",networkId=DirectAccessNetwork.ConfiguredId()??"",version=typeof(AccessController).Assembly.GetName().Version?.ToString(),pid=Environment.ProcessId,registry=SiteManager.ConfigFilePath,credentialPrefix="10XAgents:",capabilities=new[]{"sites","site","test","list","read","write","upload","download","mkdir","copy","move","delete","activity","cpanel-uapi","site-metadata","pending","verify","resolve"}};
     private static string Required(JObject payload, string name) =>
         payload[name]?.ToString() ?? throw new InvalidDataException("فیلد لازم موجود نیست.");
 
     private static object Summary(SiteProfile site) => new
     {
-        id=site.Id,name=site.Name,domain=site.Domain,localPath=site.LocalPath,remotePath=site.RemotePath,protocol=site.Protocol,
+        id=site.Id,revision=Revision(site),name=site.Name,domain=site.Domain,localPath=site.LocalPath,remotePath=site.RemotePath,protocol=site.Protocol,
         ftp=new {host=site.Ftp?.Host,port=site.Ftp?.Port,user=site.Ftp?.User,secure=site.Ftp?.Secure,
             protocol=site.Ftp==null?null:TransferProtocol.Resolve(site.Ftp),
             hostKeySha256=site.Ftp?.HostKeySha256,privateKeyPath=site.Ftp?.PrivateKeyPath,
@@ -44,6 +45,9 @@ public static class AccessController
     private static object Mutation(FtpMutationResult result) => new
     {
         remotePath=result.RemotePath,bytes=result.Bytes,sha256=result.Sha256,verified=result.Verified,
+        writeConfirmed=result.WriteConfirmed,contentMatched=result.ContentMatched,uncertainState=result.UncertainState,
+        observedSha256=result.ObservedSha256,observedBytes=result.ObservedBytes,dispatched=result.Dispatched,
+        operationId=result.OperationId,lockId=result.LockId,
         previousExisted=result.PreviousExisted,previousSha256=result.PreviousSha256,backupPath=result.BackupPath,rolledBack=result.RolledBack
     };
 
@@ -67,7 +71,7 @@ public static class AccessController
             string credentialSite=Required(payload,"siteId"),kind=Required(payload,"kind"),username=payload["username"]?.ToString()??"",secret=Required(payload,"secret");
             if(!Regex.IsMatch(credentialSite,@"\A[a-zA-Z0-9_-]{1,80}\z") || SiteManager.GetSite(credentialSite)==null || !Regex.IsMatch(kind,@"\A[a-zA-Z0-9_-]{1,64}\z") || username.Length>250 || secret.Length is < 1 or > 4096)
                 throw new InvalidDataException("اطلاعات اعتبارنامه معتبر نیست.");
-            if(!WindowsCredentialManager.SetCredential($"10XAgents:{credentialSite}:{kind}",username,secret,"10XAgents site credential"))throw new IOException("ثبت اعتبارنامه ناموفق بود.");
+            SiteManager.SaveCredential(credentialSite,kind,username,secret);
             ActivityLogger.Log("success","اعتبارنامهٔ سایت ذخیره شد.",credentialSite);
             return new {success=true,backend=Backend()};
         }
@@ -188,6 +192,48 @@ public static class AccessController
             ActivityLogger.Log(ok?"success":"error",$"cPanel UAPI {module}.{function}: {message}",id);
             return new {success=ok,message,backend=Backend(),module,function,data=response};
         }
+        string? operationId = payload["operationId"]?.ToString();
+        string? precondition = payload["expectedSha256"]?.ToString();
+        if (action?.StartsWith("access_ftp_", StringComparison.Ordinal) == true)
+        {
+            if ((payload["expectedNetworkId"] is JValue network && network.ToString() != (DirectAccessNetwork.ConfiguredId() ?? "")) ||
+                (payload["expectedSiteRevision"] is JValue revision && revision.ToString() != Revision(SiteManager.GetSite(id)!)))
+                return new { success=false, message="پروفایل یا شبکه تغییر کرده است.", backend=Backend(), result=new { dispatched=false } };
+        }
+        if (action is "access_ftp_pending" or "access_ftp_verify" or "access_ftp_resolve")
+        {
+            using var guard = SiteManager.OpenTransfer(id);
+            if (action == "access_ftp_pending")
+            {
+                var entry = guard.Pending();
+                object? pending = entry == null ? null : new
+                {
+                    siteId=entry.SiteId, operationId=entry.OperationId, remotePath=entry.RemotePath,
+                    kind=entry.Kind, lockId=entry.LockId, active=false, startedAt=entry.StartedAt,
+                    secondaryPath=entry.SecondaryPath,
+                    secondaryObservedSha256=entry.SecondaryPath==null?null:await FtpWorkspaceService.ObserveAsync(entry.SiteId,entry.SecondaryPath),
+                    observedSha256=await FtpWorkspaceService.ObserveAsync(entry.SiteId, entry.RemotePath)
+                };
+                return new { success=true, backend=Backend(), pending };
+            }
+            string remotePath=FtpService.NormalizeRemotePath(Remote(payload)).TrimEnd('/');
+            if (action=="access_ftp_verify")
+            {
+                string? observedSha256=await FtpWorkspaceService.ObserveAsync(id, remotePath);
+                return new { success=observedSha256!=null, backend=Backend(), remotePath, observedSha256 };
+            }
+            string lockId=Required(payload,"lockId");
+            string expected=Required(payload,"expectedObservedSha256");
+            bool released=await guard.ReleaseAsync(remotePath, Required(payload,"operationId"), lockId, expected,
+                Required(payload,"reason"), payload["adapterOnly"]?.Value<bool>()==true,
+                () => FtpWorkspaceService.ObserveAsync(id,remotePath), TransferApproval.ConfirmAsync,
+                path => FtpWorkspaceService.ObserveAsync(id,path),
+                payload["secondaryPath"]?.Type==JTokenType.String ? FtpService.NormalizeRemotePath(Remote(payload,"secondaryPath")).TrimEnd('/') : null,
+                payload["expectedSecondaryObservedSha256"]?.Value<string>());
+            return new { success=released, released, verified=released, backend=Backend(), operationId, lockId, remotePath,
+                secondaryPath=guard.SecondaryPath,secondaryObservedSha256=guard.SecondaryObservedSha256,
+                observedSha256=released ? expected.ToLowerInvariant() : null };
+        }
         if (action=="access_ftp_list")
         {
             string remotePath=payload["remotePath"]?.ToString()??"";
@@ -210,14 +256,14 @@ public static class AccessController
             if (Encoding.UTF8.GetByteCount(content)>4*1024*1024) throw new InvalidDataException("ویرایش مستقیم فایل بیشتر از ۴ مگابایت مجاز نیست.");
             string expected=payload["expectedSha256"]?.ToString()??"";
             if (expected.Length>0&&!Regex.IsMatch(expected,@"\A(?:absent|[a-fA-F0-9]{64})\z")) throw new InvalidDataException("SHA-256 مورد انتظار معتبر نیست.");
-            var (ok,message,result)=await FtpWorkspaceService.WriteTextVerifiedAsync(id,remotePath,content,string.IsNullOrEmpty(expected)?null:expected);
+            var (ok,message,result)=await FtpWorkspaceService.WriteTextVerifiedAsync(id,remotePath,content,string.IsNullOrEmpty(expected)?null:expected,operationId);
             return new {success=ok,message,backend=Backend(),result=result==null?null:Mutation(result)};
         }
         if (action=="access_ftp_upload")
         {
             string remotePath=Remote(payload),localPath=Required(payload,"localPath");
             if (localPath.Length>2048||!Path.IsPathFullyQualified(localPath)) throw new InvalidDataException("مسیر فایل محلی باید کامل و معتبر باشد.");
-            var (ok,message,result)=await FtpWorkspaceService.UploadVerifiedAsync(id,localPath,remotePath);
+            var (ok,message,result)=await FtpWorkspaceService.UploadVerifiedAsync(id,localPath,remotePath,precondition,operationId,payload["expectedContentSha256"]?.ToString());
             return new {success=ok,message,backend=Backend(),result=result==null?null:Mutation(result)};
         }
         if (action=="access_ftp_download")
@@ -230,22 +276,22 @@ public static class AccessController
         if (action=="access_ftp_mkdir")
         {
             string remotePath=Remote(payload);
-            var (ok,message)=await FtpWorkspaceService.CreateDirectoryVerifiedAsync(id,remotePath);
-            return new {success=ok,message,backend=Backend(),remotePath};
+            var (ok,message,result)=await FtpWorkspaceService.CreateDirectoryReceiptAsync(id,remotePath,precondition,operationId);
+            return new {success=ok,message,backend=Backend(),remotePath,result=result==null?null:Mutation(result)};
         }
         if (action is "access_ftp_copy" or "access_ftp_move")
         {
             string source=Remote(payload,"sourcePath"),destination=Remote(payload,"destinationPath");
             var operation=action=="access_ftp_copy"
-                ? await FtpWorkspaceService.CopyFileAsync(id,source,destination)
-                : await FtpWorkspaceService.MoveFileAsync(id,source,destination);
+                ? await FtpWorkspaceService.CopyFileAsync(id,source,destination,precondition,operationId,payload["expectedSourceSha256"]?.ToString())
+                : await FtpWorkspaceService.MoveFileAsync(id,source,destination,precondition,operationId,payload["expectedSourceSha256"]?.ToString());
             return new {success=operation.success,message=operation.message,backend=Backend(),result=operation.result==null?null:Mutation(operation.result)};
         }
         if (action=="access_ftp_delete")
         {
             string remotePath=Remote(payload),confirm=Required(payload,"confirmPath");
             if (!string.Equals(remotePath,confirm,StringComparison.Ordinal)) throw new InvalidDataException("تأیید مسیر حذف با مقصد تطابق ندارد.");
-            var (ok,message,result)=await FtpWorkspaceService.DeleteWithBackupAsync(id,remotePath,payload["isDirectory"]?.Value<bool>()==true);
+            var (ok,message,result)=await FtpWorkspaceService.DeleteWithBackupAsync(id,remotePath,payload["isDirectory"]?.Value<bool>()==true,precondition,operationId);
             return new {success=ok,message,backend=Backend(),result=result==null?null:Mutation(result)};
         }
         if (action=="access_activity")
@@ -267,10 +313,10 @@ public static class AccessController
             if (name.Length is < 1 or > 120) throw new InvalidDataException("نام سایت معتبر نیست.");
             var site=SiteManager.GetSite(id)??new SiteProfile { Id=id };
             site.Name=name;
-            site.Domain=input["domain"]?.ToString()?.Trim()??"";
+            site.Domain=input["domain"]?.ToString()?.Trim()??site.Domain;
             if (input["localPath"]!=null) site.LocalPath=input["localPath"]!.ToString().Trim();
             if (site.LocalPath.Length>2048) throw new InvalidDataException("مسیر محلی طولانی‌تر از حد مجاز است.");
-            site.RemotePath=input["remotePath"]?.ToString()?.Trim()??"public_html";
+            site.RemotePath=input["remotePath"]?.ToString()?.Trim()??site.RemotePath;
             var ftp=input["ftp"] as JObject ?? new JObject();
             string host=ftp["host"]?.ToString()?.Trim()??"";
             string user=ftp["user"]?.ToString()?.Trim()??"";
@@ -295,7 +341,7 @@ public static class AccessController
                     PrivateKeyPath=keyPath,PrivateKeyPassphrase=ftp["privateKeyPassphrase"]?.ToString()};
                 site.Protocol=protocol;
             }
-            else site.Ftp=null;
+            else if (input["ftp"] != null) site.Ftp=null;
             var cpanel=input["cpanel"] as JObject ?? new JObject();
             string url=cpanel["url"]?.ToString()?.Trim()??"";
             string cpUser=cpanel["username"]?.ToString()?.Trim()??"";
@@ -305,30 +351,34 @@ public static class AccessController
                     throw new InvalidDataException("نشانی HTTPS و نام کاربری cPanel لازم است.");
                 site.Cpanel=new SiteCpanelConfig {Url=url,Username=cpUser,ApiToken=cpanel["apiToken"]?.ToString()};
             }
-            else site.Cpanel=null;
-            if(input["ssh"] is JObject ssh)
+            else if (input["cpanel"] != null) site.Cpanel=null;
+            bool clearSsh=input["ssh"]?["clear"]?.Type==JTokenType.Boolean && input["ssh"]!["clear"]!.Value<bool>();
+            bool clearDatabase=input["database"]?["clear"]?.Type==JTokenType.Boolean && input["database"]!["clear"]!.Value<bool>();
+            if (clearSsh) site.Ssh=null;
+            else if(input["ssh"] is JObject ssh)
             {
                 string sshHost=ssh["host"]?.ToString()?.Trim()??"",sshUser=ssh["username"]?.ToString()?.Trim()??"";
-                string keyPath=ssh["privateKeyPath"]?.ToString()?.Trim()??"";
+                string keyPath=ssh["privateKeyPath"]?.ToString()?.Trim()??site.Ssh?.PrivateKeyPath??"";
                 int sshPort=ssh["port"]?.Value<int>()??22;
-                if(sshHost.Length>0||sshUser.Length>0||keyPath.Length>0)
+                if(sshHost.Length>0||sshUser.Length>0||!string.IsNullOrWhiteSpace(ssh["privateKeyPath"]?.ToString())||!string.IsNullOrEmpty(ssh["password"]?.ToString()))
                 {
                     if(sshHost.Length==0||sshUser.Length==0||sshPort<1||sshPort>65535||sshHost.Length>255||sshUser.Length>250)throw new InvalidDataException("تنظیمات SSH معتبر نیست.");
                     if(keyPath.Length>0&&(keyPath.Length>512||!Path.IsPathFullyQualified(keyPath)))throw new InvalidDataException("مسیر کلید SSH معتبر نیست.");
                     site.Ssh=new SiteSshConfig {Host=sshHost,Username=sshUser,Port=sshPort,PrivateKeyPath=keyPath,Password=ssh["password"]?.ToString()};
                 }
             }
-            if(input["database"] is JObject db)
+            if (clearDatabase) site.Database=null;
+            else if(input["database"] is JObject db)
             {
                 string dbHost=db["host"]?.ToString()?.Trim()??"",dbUser=db["user"]?.ToString()?.Trim()??"",dbName=db["name"]?.ToString()?.Trim()??"";
                 int dbPort=db["port"]?.Value<int>()??3306;
-                if(dbHost.Length>0||dbUser.Length>0||dbName.Length>0)
+                if(dbHost.Length>0||dbUser.Length>0||dbName.Length>0||!string.IsNullOrEmpty(db["password"]?.ToString()))
                 {
                     if(dbHost.Length==0||dbUser.Length==0||dbPort<1||dbPort>65535||dbHost.Length>255||dbUser.Length>250||dbName.Length>250)throw new InvalidDataException("تنظیمات پایگاه داده معتبر نیست.");
                     site.Database=new SiteDatabaseConfig {Host=dbHost,User=dbUser,Name=dbName,Port=dbPort,UseWpCli=db["useWpCli"]?.Value<bool>()??site.Database?.UseWpCli??true,Password=db["password"]?.ToString()};
                 }
             }
-            SiteManager.SaveSite(id,site);
+            SiteManager.SaveSite(id,site,clearSsh,clearDatabase);
             ActivityLogger.Log("success","تنظیمات سایت ذخیره شد.",id);
             return new {saved=true};
         }

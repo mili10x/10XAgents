@@ -24,11 +24,11 @@ const textContent=value=>{
 };
 const backend=result=>{
   if(result?.backend?.owner!=='10XAgents'||result.backend.mode!=='in_process')throw new AccessError('نسخهٔ هستهٔ داخلی دسترسی‌ها با رابط هماهنگ نیست؛ 10XAgents را از میان‌بر اصلی باز کنید.',503);
-  return {owner:'10XAgents',mode:'in_process',version:short(result.backend.version,40),pid:result.backend.pid,registry:short(result.backend.registry,2000),credentialPrefix:'10XAgents:',capabilities:Array.isArray(result.backend.capabilities)?result.backend.capabilities.map(value=>short(value,40)):[]};
+  return {owner:'10XAgents',mode:'in_process',networkId:short(result.backend.networkId,120),version:short(result.backend.version,40),pid:result.backend.pid,registry:short(result.backend.registry,2000),credentialPrefix:'10XAgents:',capabilities:Array.isArray(result.backend.capabilities)?result.backend.capabilities.map(value=>short(value,40)):[]};
 };
 
 const siteSummary = site => ({
-      id:siteId(site.id),name:short(site.name),domain:short(site.domain),localPath:short(site.localPath,2048),remotePath:short(site.remotePath),protocol:short(site.protocol),
+      id:siteId(site.id),revision:short(site.revision,100),name:short(site.name),domain:short(site.domain),localPath:short(site.localPath,2048),remotePath:short(site.remotePath),protocol:short(site.protocol),
       ftp:{host:short(site.ftp?.host),port:Number(site.ftp?.port)||21,user:short(site.ftp?.user),secure:site.ftp?.secure===true,
         protocol:protocols.has(site.ftp?.protocol)?site.ftp.protocol:(site.ftp?.secure===true?'ftps-explicit':'auto'),
         hostKeySha256:short(site.ftp?.hostKeySha256),privateKeyPath:short(site.ftp?.privateKeyPath),
@@ -55,7 +55,7 @@ export class AccessClient {
   }
   async listSites(){
     const result=await this.call('access_sites');
-    if(!Array.isArray(result?.sites))throw new AccessError('فهرست سایت‌ها معتبر نبود.');
+    if(result?.success===false||!Array.isArray(result?.sites))throw new AccessError('فهرست سایت‌ها معتبر نبود.');
     return {readAt:result.readAt,backend:backend(result),sites:result.sites.map(siteSummary)};
   }
   async action(input){
@@ -139,6 +139,25 @@ export class AccessClient {
       if(Buffer.byteLength(serialized,'utf8')>2*1024*1024)throw new AccessError('پاسخ cPanel بیشتر از سقف ۲ مگابایت است.',413);
       return {siteId:id,module,function:fn,success:result?.success===true,message:short(result?.message),backend:safeBackend,data:JSON.parse(serialized)};
     }
+    if(['access_ftp_pending','access_ftp_verify','access_ftp_resolve'].includes(input.action)){
+      const payload={siteId:id};
+      if(input.action!=='access_ftp_pending')payload.remotePath=remotePath(input.remotePath);
+      if(input.action==='access_ftp_resolve'){
+        const {operationId,lockId,expectedObservedSha256,reason}=input;
+        Object.assign(payload,{operationId,lockId,expectedObservedSha256,reason,adapterOnly:input.adapterOnly===true});
+        if(input.secondaryPath)Object.assign(payload,{secondaryPath:remotePath(input.secondaryPath),expectedSecondaryObservedSha256:input.expectedSecondaryObservedSha256});
+      }
+      const reply=await this.call(input.action,payload);
+      const result={siteId:id,success:reply?.success===true,backend:backend(reply),message:short(reply.message)};
+      for(const field of ['released','verified','operationId','lockId','remotePath','observedSha256','secondaryPath','secondaryObservedSha256'])
+        if(Object.hasOwn(reply,field))result[field]=reply[field];
+      if(Object.hasOwn(reply,'pending')){
+        const lock=reply.pending;
+        result.pending=lock===null?null:{siteId:lock.siteId,operationId:lock.operationId,lockId:lock.lockId,kind:lock.kind,active:lock.active,remotePath:lock.remotePath,observedSha256:lock.observedSha256,
+          ...(lock.secondaryPath?{secondaryPath:lock.secondaryPath,secondaryObservedSha256:lock.secondaryObservedSha256}:{})};
+      }
+      return result;
+    }
     if(input.action==='access_ftp_list'){
       const requested=remotePath(input.remotePath);
       const result=await this.call('access_ftp_list',{siteId:id,remotePath:requested});
@@ -159,6 +178,9 @@ export class AccessClient {
     }
     if(['access_ftp_write','access_ftp_upload','access_ftp_download','access_ftp_mkdir','access_ftp_copy','access_ftp_move','access_ftp_delete','access_delete_site'].includes(input.action)){
       const payload={siteId:id};
+      if(input.operationId!==undefined)payload.operationId=input.operationId;
+      for(const key of ['expectedSourceSha256','expectedContentSha256','expectedNetworkId','expectedSiteRevision'])
+        if(input[key]!==undefined)payload[key]=input[key];
       if(input.remotePath!==undefined)payload.remotePath=remotePath(input.remotePath);
       if(input.sourcePath!==undefined)payload.sourcePath=remotePath(input.sourcePath);
       if(input.destinationPath!==undefined)payload.destinationPath=remotePath(input.destinationPath);
@@ -171,8 +193,29 @@ export class AccessClient {
       if(input.confirmSiteId!==undefined)payload.confirmSiteId=siteId(input.confirmSiteId);
       const result=await this.call(input.action,payload),safeBackend=backend(result);
       return {siteId:id,success:result?.success===true,message:short(result?.message),backend:safeBackend,
-        result:result?.result?{remotePath:short(result.result.remotePath,512),bytes:Number(result.result.bytes)||0,sha256:short(result.result.sha256,64),verified:result.result.verified===true,previousExisted:result.result.previousExisted===true,previousSha256:short(result.result.previousSha256,64),backupPath:short(result.result.backupPath,2048),rolledBack:result.result.rolledBack===true}:null,
-        download:result?.download?{exportPath:short(result.download.exportPath,2048),bytes:Number(result.download.bytes)||0,sha256:short(result.download.sha256,64)}:null,remotePath:short(result?.remotePath||payload.remotePath,512)};
+        ...Object.fromEntries(['accepted','uncertainState','uncertain','rolledBack','rolledBackToAbsent','writeConfirmed','verified','contentMatched','lockState','changeState']
+          .filter(key=>Object.hasOwn(result,key)).map(key=>[key,result[key]])),
+        result:result?.result?{
+          ...Object.fromEntries(['dispatched','lockState','changeState','uncertain','operationId'].filter(key=>Object.hasOwn(result.result,key)).map(key=>[key,result.result[key]])),
+          remotePath:short(result.result.remotePath,512),
+          bytes:Number(result.result.bytes)||0,
+          sha256:short(result.result.sha256,128),
+          verified:result.result.verified===true,
+          ...(result.result.writeConfirmed!==undefined?{writeConfirmed:result.result.writeConfirmed===true}:{}),
+          ...(result.result.contentMatched!==undefined?{contentMatched:result.result.contentMatched===true}:{}),
+          previousExisted:result.result.previousExisted===true,
+          previousSha256:short(result.result.previousSha256,64),
+          backupPath:short(result.result.backupPath,2048),
+          rolledBack:result.result.rolledBack===true,
+          rolledBackToAbsent:result.result.rolledBackToAbsent===true,
+          uncertainState:result.result.uncertainState===true,
+          observedSha256:result.result.observedSha256==null?null:short(result.result.observedSha256,64),
+          observedBytes:result.result.observedBytes==null?null:(Number.isFinite(Number(result.result.observedBytes))?Number(result.result.observedBytes):null),
+          ...(result.result.accepted!==undefined?{accepted:result.result.accepted}:{}),
+          ...(result.result.revision!==undefined?{revision:result.result.revision}:{}),
+          ...(result.result.readbackRevision!==undefined?{readbackRevision:result.result.readbackRevision}:{})
+        }:null,
+        download:result?.download?{exportPath:short(result.download.exportPath,2048),bytes:Number(result.download.bytes)||0,sha256:short(result.download.sha256,64),...(result.download.revision!==undefined?{revision:result.download.revision}:{})}:null,remotePath:short(result?.remotePath||payload.remotePath,512)};
     }
     if(input.action==='access_save_site'){
       const site=input.site;
@@ -188,8 +231,10 @@ export class AccessClient {
       const payload={siteId:id,site:{name,domain,...(site.localPath!==undefined?{localPath:optional(site.localPath,2048)}:{}),remotePath:remote||'public_html',ftp:{host:optional(ftp.host,255),port,user:optional(ftp.user,250),protocol,
         password:optional(ftp.password,4096),hostKeySha256,privateKeyPath:optional(ftp.privateKeyPath,512),
         privateKeyPassphrase:optional(ftp.privateKeyPassphrase,4096)},cpanel:{url:optional(cpanel.url,500),username:optional(cpanel.username,250),apiToken:optional(cpanel.apiToken,4096)}}};
-      if(site.ssh!==undefined){const s=site.ssh||{},p=Number(s.port||22);if(!Number.isInteger(p)||p<1||p>65535)throw new AccessError('پورت SSH معتبر نیست.',400);payload.site.ssh={host:optional(s.host,255),username:optional(s.username,250),port:p,privateKeyPath:optional(s.privateKeyPath,512),password:optional(s.password,4096)};}
-      if(site.database!==undefined){const d=site.database||{},p=Number(d.port||3306);if(!Number.isInteger(p)||p<1||p>65535)throw new AccessError('پورت پایگاه داده معتبر نیست.',400);payload.site.database={host:optional(d.host,255),user:optional(d.user,250),name:optional(d.name,250),port:p,useWpCli:d.useWpCli!==false,password:optional(d.password,4096)};}
+      if(site.ssh?.clear===true)payload.site.ssh={clear:true};
+      else if(site.ssh!==undefined){const s=site.ssh||{},p=Number(s.port||22);if(!Number.isInteger(p)||p<1||p>65535)throw new AccessError('پورت SSH معتبر نیست.',400);payload.site.ssh={host:optional(s.host,255),username:optional(s.username,250),port:p,privateKeyPath:optional(s.privateKeyPath,512),password:optional(s.password,4096)};}
+      if(site.database?.clear===true)payload.site.database={clear:true};
+      else if(site.database!==undefined){const d=site.database||{},p=Number(d.port||3306);if(!Number.isInteger(p)||p<1||p>65535)throw new AccessError('پورت پایگاه داده معتبر نیست.',400);payload.site.database={host:optional(d.host,255),user:optional(d.user,250),name:optional(d.name,250),port:p,useWpCli:d.useWpCli!==false,password:optional(d.password,4096)};}
       const result=await this.call('access_save_site',payload);
       if(result?.saved!==true)throw new AccessError('ذخیرهٔ سایت تأیید نشد.');
       return {siteId:id,saved:true,message:'سایت در 10XAgents ذخیره شد.'};

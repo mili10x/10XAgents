@@ -20,9 +20,10 @@ public static class CpanelService
         {
             UseProxy = false,
             AllowAutoRedirect = false,
+            ConnectTimeout = TimeSpan.FromSeconds(30),
             ConnectCallback = DirectAccessNetwork.ConnectHttpAsync
         };
-        _httpClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
+        _httpClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) };
     }
 
     public static async Task<(bool success, string message, JsonDocument? data)> CallUapiAsync(string siteId, string module, string function, Dictionary<string, string>? parameters = null)

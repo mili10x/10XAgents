@@ -1,14 +1,15 @@
 using System.Text.Json;
 using TenXAccess.Core;
 
-if (args.Length != 3 || !int.TryParse(args[1], out int port))
+if (args.Length is < 3 or > 4 || !int.TryParse(args[1], out int port))
 {
-    Console.Error.WriteLine("usage: FtpHarness <host> <port> <data-root>");
+    Console.Error.WriteLine("usage: FtpHarness <host> <port> <data-root> [resilience]");
     return 2;
 }
 
 string host = args[0];
 string dataRoot = Path.GetFullPath(args[2]);
+bool resilienceMode = args.Length == 4 && args[3] == "resilience";
 string siteId = "fixtureftp";
 var checks = new Dictionary<string, bool>();
 void Check(string name, bool value)
@@ -36,6 +37,26 @@ try
         Name = "Socket FTP fixture", RemotePath = "/", Protocol = TransferProtocol.Ftp,
         Ftp = new SiteFtpConfig { Host = host, Port = port, User = "fixture", Password = "fixture-pass", Protocol = TransferProtocol.Ftp }
     });
+
+    if (resilienceMode)
+    {
+        var payload = new byte[256 * 1024];
+        new Random(1010).NextBytes(payload);
+        string bigUpload = Path.Combine(dataRoot, "big-upload.bin");
+        await File.WriteAllBytesAsync(bigUpload, payload);
+
+        var resumedUpload = await FtpWorkspaceService.UploadVerifiedAsync(siteId, bigUpload, "/code/resumed.bin");
+        Check("resumed_upload_verified", resumedUpload.success && resumedUpload.result?.Verified == true && resumedUpload.result.Bytes == payload.Length);
+
+        string bigDownload = Path.Combine(dataRoot, "big-download.bin");
+        var resumedDownload = await FtpWorkspaceService.DownloadAsync(siteId, "/code/resumed.bin", bigDownload);
+        Check("resumed_download_verified", resumedDownload.success
+            && resumedDownload.download?.Bytes == payload.Length
+            && resumedDownload.download.Sha256.Equals(resumedUpload.result?.Sha256, StringComparison.OrdinalIgnoreCase));
+
+        Console.WriteLine(JsonSerializer.Serialize(new { success = true, transport = "real_tcp_ftp_resilience", checks }));
+        return 0;
+    }
 
     var networkSettings = Path.Combine(dataRoot, "access", "network.json");
     const string offlinePreference = "fixture-disconnected-adapter";
